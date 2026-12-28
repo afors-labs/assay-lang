@@ -3,7 +3,7 @@ name = "assay-syntax"
 description = "Lexer and error-recovering parser for the Assay spec language"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]

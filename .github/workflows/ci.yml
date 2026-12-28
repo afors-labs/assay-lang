@@ -39,8 +39,8 @@ jobs:
         run: cargo test --workspace --locked
       - name: Check and format the examples
         run: |
-          cargo run --quiet --locked -p assay-cli -- check examples
-          cargo run --quiet --locked -p assay-cli -- fmt --check examples
+          cargo run --quiet --locked -p assay-lang -- check examples
+          cargo run --quiet --locked -p assay-lang -- fmt --check examples
 
   tree-sitter:
     name: Tree-sitter grammar

@@ -3,11 +3,11 @@ name = "assay-graph"
 description = "Contract maps, system maps, screen flows, and text/DOT/Mermaid/SVG/HTML graph renderers for Assay"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
-assay-check = { path = "../assay-check" }
-assay-syntax = { path = "../assay-syntax" }
+assay-check.workspace = true
+assay-syntax.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

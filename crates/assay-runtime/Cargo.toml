@@ -3,8 +3,8 @@ name = "assay-runtime"
 description = "What emitted tests run on: seeded generators, edge cases, shrinking, tolerances, verdicts"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -1,0 +1,24 @@
+[package]
+name = "assay-lang"
+description = "The `assay` command: check specs, draw graphs, emit tests, and explain the language"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme = "../../README.md"
+keywords = ["specification", "contracts", "testing", "property-testing", "language"]
+categories = ["development-tools::testing", "command-line-utilities"]
+repository.workspace = true
+
+[[bin]]
+name = "assay"
+path = "src/main.rs"
+
+[dependencies]
+assay-bind-rust.workspace = true
+assay-check.workspace = true
+assay-facts.workspace = true
+assay-graph.workspace = true
+assay-ir.workspace = true
+assay-syntax.workspace = true
+serde_json = "1"
+toml = "0.8"

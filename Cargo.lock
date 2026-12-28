@@ -23,20 +23,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "assay-cli"
-version = "0.0.1"
-dependencies = [
- "assay-bind-rust",
- "assay-check",
- "assay-facts",
- "assay-graph",
- "assay-ir",
- "assay-syntax",
- "serde_json",
- "toml",
-]
-
-[[package]]
 name = "assay-facts"
 version = "0.0.1"
 dependencies = [
@@ -73,6 +59,20 @@ dependencies = [
  "assay-syntax",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "assay-lang"
+version = "0.0.1"
+dependencies = [
+ "assay-bind-rust",
+ "assay-check",
+ "assay-facts",
+ "assay-graph",
+ "assay-ir",
+ "assay-syntax",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]

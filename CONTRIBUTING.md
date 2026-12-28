@@ -17,8 +17,8 @@ cargo build --workspace
 cargo test --workspace          # some tests build generated crates with --offline: run `cargo fetch` once first, here and in each `examples/*/` crate
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo run -p assay-cli -- check examples
-cargo run -p assay-cli -- fmt --check examples
+cargo run -p assay-lang -- check examples
+cargo run -p assay-lang -- fmt --check examples
 (cd editors/tree-sitter-assay && npm ci && npm test)
 ```
 
@@ -37,7 +37,7 @@ settings are in `rustfmt.toml`.
   `assay-ir` (checks lowered to a core form), `assay-runtime` (generators, shrinking,
   verdicts), `assay-bind-rust` (writes the Rust tests and reads facts from Rust code),
   `assay-facts` (checks `rules` and `effects` against those facts, and works out coverage, in any language),
-  `assay-graph` and `assay-cli`.
+  `assay-graph` and `assay-lang` (the `assay` command).
 - `examples/` holds specs and the code they are checked against, in several languages.
 - `tests/corpus/reject/` holds specs that must fail to parse.
 - `drivers/` holds the driver for each language the protocol supports.

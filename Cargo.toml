@@ -7,8 +7,18 @@ exclude = ["examples"]
 [workspace.package]
 version = "0.0.1"
 edition = "2021"
-publish = false
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/afors-labs/assay-lang"
+
+[workspace.dependencies]
+assay-bind-rust = { path = "crates/assay-bind-rust", version = "0.0.1" }
+assay-check = { path = "crates/assay-check", version = "0.0.1" }
+assay-facts = { path = "crates/assay-facts", version = "0.0.1" }
+assay-graph = { path = "crates/assay-graph", version = "0.0.1" }
+assay-ide = { path = "crates/assay-ide", version = "0.0.1" }
+assay-ir = { path = "crates/assay-ir", version = "0.0.1" }
+assay-runtime = { path = "crates/assay-runtime", version = "0.0.1" }
+assay-syntax = { path = "crates/assay-syntax", version = "0.0.1" }
 
 # The runtime's own tests run real pricers through hundreds of cases and shrink steps.
 [profile.dev.package.assay-runtime]

@@ -35,7 +35,7 @@ law forms, formula statistics and verdicts ([crates/assay-runtime](crates/assay-
 the Rust binding that writes those tests ([crates/assay-bind-rust](crates/assay-bind-rust),
 [spec/bindings/rust.md](spec/bindings/rust.md)), the driver protocol that runs the same tests
 against code in other languages ([spec/bindings/driver.md](spec/bindings/driver.md), Python
-side in [drivers/python](drivers/python)), a CLI ([crates/assay-cli](crates/assay-cli)) and
+side in [drivers/python](drivers/python)), a CLI ([crates/assay-lang](crates/assay-lang)) and
 a VS Code extension ([editors/vscode](editors/vscode)).
 
 ```sh

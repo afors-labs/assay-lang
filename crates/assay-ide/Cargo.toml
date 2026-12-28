@@ -3,13 +3,13 @@ name = "assay-ide"
 description = "Editor features for Assay: hover, completion, go-to-definition, and document symbols"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
-assay-check = { path = "../assay-check" }
-assay-ir = { path = "../assay-ir" }
-assay-syntax = { path = "../assay-syntax" }
+assay-check.workspace = true
+assay-ir.workspace = true
+assay-syntax.workspace = true
 
 [dev-dependencies]
-assay-graph = { path = "../assay-graph" }
+assay-graph.workspace = true

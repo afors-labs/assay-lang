@@ -3,14 +3,14 @@ name = "assay-bind-rust"
 description = "The Rust binding: type mapping, stubs and the test emitter"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
-assay-facts = { path = "../assay-facts" }
-assay-ir = { path = "../assay-ir" }
+assay-facts.workspace = true
+assay-ir.workspace = true
 proc-macro2 = { version = "1", features = ["span-locations"] }
 syn = { version = "2", features = ["full", "visit"] }
 
 [dev-dependencies]
-assay-check = { path = "../assay-check" }
+assay-check.workspace = true

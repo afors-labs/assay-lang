@@ -3,10 +3,10 @@ name = "assay-check"
 description = "Semantic model, type and unit checking, diagnostics, vocabulary, and project loading for Assay"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
-assay-syntax = { path = "../assay-syntax" }
+assay-syntax.workspace = true
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
