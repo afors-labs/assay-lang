@@ -1,0 +1,14 @@
+{
+  "name": "tree-sitter-assay",
+  "version": "0.0.1",
+  "license": "(MIT OR Apache-2.0)",
+  "description": "Assay grammar for tree-sitter",
+  "private": true,
+  "scripts": {
+    "generate": "tree-sitter generate",
+    "test": "tree-sitter generate && tree-sitter test && node check.js"
+  },
+  "devDependencies": {
+    "tree-sitter-cli": "^0.25.0"
+  }
+}

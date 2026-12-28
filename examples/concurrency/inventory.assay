@@ -1,0 +1,42 @@
+/// Concurrency contracts: sharing, linearizability, cancellation and delivery.
+package examples::concurrency
+
+/// Why a reservation was refused: there's less in stock than was asked for.
+type OutOfStock
+
+interface Inventory @concurrency(shared, linearizable: SimpleInventory) {
+    fn available(sku: id) -> i64
+    /// Atomic check-and-act, so callers never check `available` first.
+    fn reserve(sku: id, qty: u32) -> Result<(), OutOfStock>
+    fn release(sku: id, qty: u32)
+}
+component SimpleInventory @concurrency(exclusive) { provides Inventory } // the sequential model
+component ShardedInventory {
+    provides Inventory
+    param shards: u32 @range(1..=64)
+}
+
+/// An event's payload.
+record Event { body: string }
+
+/// Events published under a key arrive at least once, and in order for each key.
+interface Events @delivery(at_least_once, send: publish, receive: next) @ordering(per_key) {
+    async fn publish(key: id, e: Event)
+    /// The next event and its key; waits until there is one.
+    async fn next() -> (id, Event) @cancel_safe
+}
+/// A queue in memory, one per subscriber.
+component QueueEvents { provides Events }
+
+rules {
+    no_await_in_lock: not_inside(await, scope: lock)
+    no_net_in_lock: not_inside(net, scope: lock)
+    no_block_async: not_inside(blocks, scope: executor)
+}
+
+interface Reduce { fn par_sum(xs: List<f64>, threads: u32 @range(1..=16)) -> f64 }
+
+laws for r: Reduce, xs: List<f64>, threads: u32 @range(1..=16) {
+    /// A parallel reduction reorders the additions, so only the last bits may differ.
+    matches_sequential: r.par_sum(xs, threads) == sum(xs) tol rel(1e-12)
+}

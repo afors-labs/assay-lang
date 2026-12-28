@@ -1,0 +1,39 @@
+/// A prototype, written as a sketch: intent plus cheap checks, not a contract.
+package examples::sketch::categorise
+
+unit GBP
+
+enum Category { Groceries, Transport, Shopping, Income, Bills, Uncategorised }
+
+/// `amount` is signed: money out is negative.
+record Txn { date: date, description: string, amount: decimal @unit(GBP) }
+
+sketch "categorise bank transactions" {
+    goal: "Upload a bank CSV, categorise each row by keyword, show monthly totals"
+    /// Can keyword rules alone categorise at least 80% of rows correctly?
+    keyword_accuracy: measure("python scripts/accuracy.py fixtures/sample.csv") >= 0.80
+
+    fn categorise(txn: Txn) -> Category
+    /// Keyed by "YYYY-MM".
+    fn monthly_totals(txns: List<Txn>) -> Map<string, decimal @unit(GBP)>
+    effects fs.read
+
+    let day = date("2026-10-03")
+    tesco: categorise(Txn(day, "TESCO STORES 3297", -23.10)) == Groceries
+    tfl: categorise(Txn(day, "TFL TRAVEL CH", -2.80)) == Transport
+    amazon: categorise(Txn(day, "AMAZON MKTPLACE", -14.99)) == Shopping
+    salary: categorise(Txn(day, "SALARY ACME LTD", 2500.00)) == Income
+
+    laws for txns: List<Txn> {
+        conserves: sum(values(monthly_totals(txns))) == sum(txns.amount)
+        order_free: monthly_totals(reverse(txns)) == monthly_totals(txns)
+    }
+
+    skip: ["auth", "persistence", "multi-currency", "error UI"]
+    open "Refunds: their own category, or netted off against the original category?"
+}
+
+bind examples::sketch::categorise = python("src") {
+    categorise = function("categorise.core:categorise")
+    monthly_totals = function("categorise.core:monthly_totals")
+}

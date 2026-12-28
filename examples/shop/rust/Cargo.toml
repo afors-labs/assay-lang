@@ -1,0 +1,11 @@
+[package]
+name = "shop"
+description = "An implementation of examples/shop/checkout.assay, checked by the tests Assay emits"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# The store, recorded calls and money come from the runtime: the tests run the shop in its
+# world (reference §8.6).
+[dependencies]
+assay-runtime = { path = "../../../crates/assay-runtime" }

@@ -1,0 +1,6 @@
+// An attribute goes after what it describes: `frame Row @grain(id) { … }`.
+package t
+store db: postgres {
+    @grain(id)
+    frame Row { id: id @key }
+}

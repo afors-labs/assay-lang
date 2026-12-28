@@ -1,0 +1,17 @@
+[package]
+name = "concurrency"
+description = "An implementation of examples/concurrency/inventory.assay, checked by the tests Assay emits"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# With `--features shuttle`, the inventory's locks are shuttle's and the linearizability check
+# chooses every switch between threads (replayable); without, it runs on real threads.
+[features]
+shuttle = ["dep:shuttle", "assay-runtime/shuttle"]
+
+[dependencies]
+shuttle = { version = "0.9", optional = true }
+
+[dev-dependencies]
+assay-runtime = { path = "../../../crates/assay-runtime" }

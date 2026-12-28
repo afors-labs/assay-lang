@@ -1,0 +1,18 @@
+{
+  "name": "assay-driver",
+  "version": "0.1.0",
+  "description": "The TypeScript side of Assay's driver protocol",
+  "license": "(MIT OR Apache-2.0)",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p .",
+    "prepare": "tsc -p .",
+    "test": "tsc -p . && node --test dist/"
+  },
+  "devDependencies": {
+    "@types/node": "^18.19.0",
+    "typescript": "^5.4.0"
+  }
+}

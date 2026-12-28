@@ -1,0 +1,4 @@
+package t
+laws for w: W given X.receive fails 3 times {
+    e: true
+}

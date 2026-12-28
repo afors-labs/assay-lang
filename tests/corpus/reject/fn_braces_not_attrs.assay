@@ -1,0 +1,5 @@
+// A `fn`'s braces hold only its `effects`.
+package t
+interface Api {
+    fn cancel() { ok: true }
+}

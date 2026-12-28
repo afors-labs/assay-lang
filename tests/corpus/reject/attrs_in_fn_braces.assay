@@ -1,0 +1,5 @@
+// A `fn`'s braces hold only its `effects`; its attributes go after its signature.
+package t
+interface Api {
+    fn cancel() { @calls(OrderApi.cancel) }
+}

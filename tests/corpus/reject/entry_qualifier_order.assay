@@ -1,0 +1,4 @@
+package t
+laws for a: A {
+    positive: a.v > 0 where a.v < 9 given a.k = 1
+}

@@ -1,0 +1,4 @@
+package t
+laws for a: A where a == B { x: 1 } {
+    e: true
+}

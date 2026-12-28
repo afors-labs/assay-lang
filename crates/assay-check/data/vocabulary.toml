@@ -1,0 +1,1117 @@
+# Documentation for every keyword and std name, shown on hover and in completion.
+# Keep in step with spec/reference.md. `ref` points at the reference section.
+
+# ============================================================ keywords: declarations
+
+[[keyword]]
+word = "package"
+group = "declaration"
+summary = "Names the spec. It is the first line of every file. Files that declare the same package merge into one."
+example = "package shop::checkout"
+ref = "§2"
+
+[[keyword]]
+word = "use"
+group = "declaration"
+summary = "Brings items from another package into scope. Paths start at a top package (no `self`, `super` or `crate`). Imports name packages, not files; the folder layout follows packages (`saleor::inventory` is in `inventory/`). `std` is always in scope."
+example = "use saleor::inventory::warehouse\nuse saleor::{db, PaymentApps}\nuse saleor::commerce::*"
+ref = "§2"
+
+[[keyword]]
+word = "unit"
+group = "declaration"
+summary = "Declares a unit of measure. The checker tracks units through arithmetic, so adding metres to seconds is an error. Distinct base units never convert."
+example = "unit GBP\nunit month = year / 12"
+ref = "§6"
+
+[[keyword]]
+word = "type"
+group = "declaration"
+summary = "Declares a type alias with constraints (`type X = T @attr`), or an opaque type (`type X`): one the spec names but never looks inside. The attributes restrict what callers may pass and what test generators produce."
+example = "type Rate = f64 @range(0.0..1.0)\ntype Money = decimal @unit(GBP) @range(0..)\ntype PaymentInput      // opaque"
+ref = "§4.2"
+
+[[keyword]]
+word = "record"
+group = "declaration"
+summary = "Declares a product type: a set of named fields. Construct by name `Market { spot: 100.0, … }`, by position `Market(100, …)`, or update a copy with `m with { vol: 0.3 }`. End with `..` for an open record (a draft): more fields may exist, and clauses may use undeclared ones."
+example = "record Line { sku: id, qty: u32 @range(1..=99), price: Money }\nrecord PaymentRequest { amount: decimal, currency: string, .. }"
+ref = "§4.2"
+
+[[keyword]]
+word = "enum"
+group = "declaration"
+summary = "Declares a closed set of variants. Variants may carry data. Adding a variant is a breaking change. Where the type is known, write `Call` instead of `Right::Call`."
+example = "enum CheckoutError { OutOfStock(id), PaymentDeclined, PaymentUnavailable }"
+ref = "§4.2"
+
+[[keyword]]
+word = "interface"
+group = "declaration"
+summary = "A contract: a set of operations, with no implementation. Laws written `for p: Pricer` run against every component that provides it. Operations have no `self`; the binding decides whether they become methods, functions or records of functions."
+example = "interface Pricer {\n    fn price(option: OptionSpec, market: Market) -> Result<Price, PricingError>\n    effects none\n}"
+ref = "§5"
+
+[[keyword]]
+word = "external"
+group = "declaration"
+summary = "An interface that something outside your codebase implements (a payment gateway, SMTP, a third-party API). There is no component of yours behind it. In stateful tests it is replaced by a generated recording fake whose declared `Err` variants are what fault injection produces."
+example = "external Payments { async fn charge(amount: Money, idem_key: string) -> Result<id, PayError> }"
+ref = "§5, §8.6"
+
+[[keyword]]
+word = "component"
+group = "declaration"
+summary = "A unit of your implementation: a struct or class, a module, a Django app. It says which interfaces it `provides`, what it `uses`, its `param`eters and its `effects`. Layering rules and data ownership are checked against components."
+example = "component Shop {\n    provides Checkout\n    uses Payments\n    effects db.write(orders, stock, outbox)\n}"
+ref = "§5"
+
+[[keyword]]
+word = "subsystem"
+group = "declaration"
+summary = "Groups components, for layering rules and overview diagrams. Each member is a declared `component`, found through the file's package and `use`."
+example = "use saleor::inventory::warehouse\n\nsubsystem Inventory { warehouse }"
+ref = "§5.2"
+
+[[keyword]]
+word = "store"
+group = "declaration"
+summary = "A database, object store or task queue. Its `frame`s declare the tables the spec uses: the spec is closed, so every table it names is declared. The store's name is how you reach it: `db.orders`, `db.orders.state`, effects `db.write(orders)`, scope `db.transaction`."
+example = "store db: postgres {\n    frame orders { id: id @key, state: OrderState }\n}\nstore tasks: celery"
+ref = "§5.2"
+
+[[keyword]]
+word = "frame"
+group = "declaration"
+summary = "The shape of a table: what one row means (`@grain`), its fields, and whether other columns pass through (`..`). Inside a `store`, it declares a table of that store, listing only the columns the spec uses; the table has an `id` key unless a column is marked `@key`. A column typed with another frame (`order: Order`) refers to a row."
+example = "frame orders { id: id @key, customer: id, total: Money, idem_key: string @unique }"
+ref = "§5.2"
+
+[[keyword]]
+word = "view"
+group = "declaration"
+summary = "A screen of a user interface: who may open it (`@requires`), what it shows (`param`), the API it offers unconditionally (`uses`), and its actions (`fn`, with `@calls`, `@when` and `@requires`). Layout, styling and wording are out of scope. Every view is checked: anyone who can open it may perform what it offers, and an action is only offered in states its operation allows."
+example = "view OrderDetails @requires(MANAGE_ORDERS) {\n    param order: Order\n    fn cancel() @calls(OrderApi.cancel) @when(order.status != Canceled)\n}"
+ref = "§5.3"
+
+[[keyword]]
+word = "surface"
+group = "declaration"
+summary = "A public API (a GraphQL schema, an OpenAPI file, a crate's public items), locked: every change to it is classified as breaking, additive or neutral. Its contents come from the code, so its members aren't declared; the binding names the file (`name = file(\"…\")`)."
+example = "surface graphql_schema @public(CheckoutComplete) {}\n// in bind: graphql_schema = file(\"saleor/graphql/schema.graphql\")"
+ref = "§5.2, §16"
+
+[[keyword]]
+word = "machine"
+group = "declaration"
+summary = "A state machine. With `for path`, every write to that field during a test run must be a declared transition. A state with no outgoing transitions is terminal."
+example = "machine OrderState for db.orders.state {\n    Pending -> Paid | Cancelled\n}"
+ref = "§5.2"
+
+[[keyword]]
+word = "invariants"
+group = "declaration"
+summary = "Named entries that must hold of stored state after every step of every stateful law, including after a crash and restart. Use `eventually(…)` for state that a background process repairs."
+example = "invariants {\n    stock: for s in db.stock: s.available >= 0\n}"
+ref = "§8.3"
+
+[[keyword]]
+word = "laws"
+group = "declaration"
+summary = "A group of properties checked by generated tests. The head binds inputs once (`x: T` is generated, `x in C` is drawn from existing data) and may add `where`, `given`, `under` and `tol` for every entry. Each entry is `name: expression`."
+example = "laws for p: Pricer, o: OptionSpec, m: Market where o.expiry > 0.0 {\n    let v = p.price(o, m)\n    spot: increasing(v, m.spot) given o.right = Call\n}"
+ref = "§8.4"
+
+[[keyword]]
+word = "formula"
+group = "declaration"
+summary = "Numeric checks for one operation of one component: compare it with a reference implementation, or check its order of convergence. Inside the block, the component's parameters are in scope."
+example = "formula Binomial.price {\n    first_order: converges(steps, order: 1, over: [50, 100, 200, 400])\n}"
+ref = "§9"
+
+[[keyword]]
+word = "rules"
+group = "declaration"
+summary = "Structural facts about the code (imports, call sites, effects, locks), checked statically against extracted code facts, with no execution. Each entry calls a std rule predicate. Exceptions need `except { … } because \"…\"`."
+example = "rules {\n    api_via_shop: never_uses(Api, db)\n    no_net_in_tx: not_inside(net, scope: db.transaction)\n}"
+ref = "§9"
+
+[[keyword]]
+word = "budgets"
+group = "declaration"
+summary = "Resource limits (latency, memory, query count), measured under load with a margin. Budgets are not deterministic, so they are reported in their own category."
+example = "budgets {\n    place_p99: latency(Checkout.place, p99, load: 50[req/s]) <= 300[ms]\n}"
+ref = "§9"
+
+[[keyword]]
+word = "sketch"
+group = "declaration"
+summary = "The light tier for prototypes: a goal, cheap checks, named examples and open questions. It is not a contract, and a missing type or binding is a warning, not an error."
+example = "sketch \"categorise bank transactions\" {\n    goal: \"Upload a bank CSV and categorise rows by keyword\"\n    skip: [\"auth\", \"persistence\"]\n}"
+ref = "§10"
+
+[[keyword]]
+word = "open"
+group = "declaration"
+summary = "Records a decision that has not been made yet. Tool policy decides what that means, for example blocking approval until it is answered."
+example = "open \"Partial stock: reject the whole order, or ship what's available?\""
+ref = "§11"
+
+[[keyword]]
+word = "free"
+group = "declaration"
+summary = "Leaves a choice deliberately to the implementer, within the stated bounds."
+example = "free \"cache policy\" {\n    \"must be bounded\"\n}"
+ref = "§11"
+
+[[keyword]]
+word = "bind"
+group = "declaration"
+summary = "Maps spec names to real code in one language. Entry kinds (`trait`, `type`, `function`, `django_app`, …) are defined by each language's binding. Conformance is checked up to equivalence: any idiomatic shape that satisfies the spec conforms."
+example = "bind examples::pricing::options = rust(\"crates/pricing\") {\n    Pricer = trait(\"pricing::Pricer\")\n}"
+ref = "§13"
+
+# ============================================================ keywords: members
+
+[[keyword]]
+word = "fn"
+group = "member"
+summary = "An operation: its name, parameters and return type, then its attributes (`@calls(…)`, `@to(…)`) and, in braces, its own effects. An operation that can fail returns `Result<T, E>`. In laws, a call evaluates to its `Ok` value and an `Err` fails the case, unless the call is on the left of `is`."
+example = "fn price(option: OptionSpec, market: Market) -> Result<Price, PricingError>\nfn cancel(order: Order) -> Result<Order, ApiError> @to(Canceled)"
+ref = "§5, §7.3"
+
+[[keyword]]
+word = "async"
+group = "member"
+summary = "The operation is asynchronous. Await-point rules apply to it (`not_inside(await, scope: lock)`), and `@cancel_safe` can state that dropping it mid-way is safe."
+example = "async fn next() -> Event @cancel_safe"
+ref = "§5"
+
+[[keyword]]
+word = "provides"
+group = "member"
+summary = "The interfaces a component implements. Laws written against an interface run against every component that provides it."
+example = "component Binomial { provides Pricer }"
+ref = "§5"
+
+[[keyword]]
+word = "uses"
+group = "member"
+summary = "What a component depends on: interfaces, externals, components, stores. Rules such as `never_uses` and `layers` are checked against these edges and against the edges extracted from code."
+example = "component Shop { uses Payments }"
+ref = "§5"
+
+[[keyword]]
+word = "param"
+group = "member"
+summary = "A configuration parameter of a component. Laws over an interface generate values for it within its range, so every setting is tested."
+example = "component Binomial {\n    provides Pricer\n    param steps: u32 @range(10..=5000)\n}"
+ref = "§5"
+
+[[keyword]]
+word = "effects"
+group = "member"
+summary = "What the code may do. Anything not listed is forbidden. `effects none` means pure. Data ownership follows from effects: a table may only be written by components whose effects include `db.write` for it. In a body, for the whole interface or component; for one operation, in braces after its `fn`."
+example = "effects db.write(orders, stock), net(Payments)\nfn fetch(id: id) -> Rate { effects net }"
+ref = "§5.1"
+
+[[keyword]]
+word = "none"
+group = "member"
+summary = "Used only as `effects none`: the operation or component is pure. Seeded pseudo-randomness counts as pure."
+example = "effects none"
+ref = "§5.1"
+
+[[keyword]]
+word = "let"
+group = "clause"
+summary = "Names a value, so entries don't repeat it. It is the only abstraction: there are no user-defined functions."
+example = "let df = exp(-m.rate * o.expiry)"
+ref = "§7.3"
+
+[[keyword]]
+word = "for"
+group = "clause"
+summary = "Has three roles, told apart by position: the head of a law group (`laws for x: T`), a quantifier (`for x in C: e`), and the field a state machine governs (`machine M for db.t.f`)."
+example = "laws for p: Pricer { … }\nfor o in db.orders: o.total >= 0\nmachine OrderState for db.orders.state { … }"
+ref = "§7.1, §8.4"
+
+[[keyword]]
+word = "for"
+role = "laws"
+summary = "Starts the binders of a law group. Each binder is `x: T` (generated values; for an interface, every component that provides it) or `x in C` (existing data)."
+example = "laws for p: Pricer except { MonteCarlo }, o: OptionSpec, m: Market { … }"
+ref = "§8.4"
+
+[[keyword]]
+word = "for"
+role = "quantifier"
+summary = "A quantifier: true when the body holds for every element of the collection. An optional `where` filters the elements first."
+example = "for o in db.orders where o.state == Paid: o.total > 0"
+ref = "§7.1"
+
+[[keyword]]
+word = "for"
+role = "machine"
+summary = "Names the stored field the state machine governs. Every write to it during a test run must be one of the declared transitions."
+example = "machine OrderState for db.orders.state { Pending -> Paid | Cancelled }"
+ref = "§5.2"
+
+[[keyword]]
+word = "in"
+group = "clause"
+summary = "Has three roles: a data binder (`k in db.Checkout` draws existing rows), the collection of a quantifier (`for x in C`), and a membership test (`o.state in [Paid, Shipped]`)."
+example = "laws for k in db.Checkout { … }\no.state in [Paid, Shipped]"
+ref = "§8.4, §7.1"
+
+[[keyword]]
+word = "in"
+role = "binder"
+summary = "A data binder: the law runs over existing data, such as table rows or bound items, instead of generated values."
+example = "laws for k in db.Checkout { … }"
+ref = "§8.4"
+
+[[keyword]]
+word = "in"
+role = "quantifier"
+summary = "The collection a quantifier ranges over."
+example = "for s in db.stock: s.available >= 0"
+ref = "§7.1"
+
+[[keyword]]
+word = "in"
+role = "member"
+summary = "A membership test: true when the value is an element of the collection or range."
+example = "o.state in [Paid, Shipped]"
+ref = "§7.1"
+
+[[keyword]]
+word = "is"
+group = "clause"
+summary = "Matches a value against a pattern. On the left of `is`, a fallible call is not unwrapped, so you can test for an error. In a pattern, a lower-case name binds and a capitalised name matches a variant; `=>` then checks the bound value."
+example = "s.place(c, lines, key) is Err(PaymentDeclined)\nr is Ok(o) => o.total == expected"
+ref = "§7.3"
+
+[[keyword]]
+word = "is"
+role = "given"
+summary = "In a `given`, fixes a value by pattern instead of by equality."
+example = "given r is Ok(_)"
+ref = "§8.4"
+
+[[keyword]]
+word = "where"
+group = "clause"
+summary = "Has two roles. After an entry's property (or on a `laws` head) it restricts which cases are tested. Inside an expression it filters a collection, and `.field` there means a field of the current row."
+example = "delta: … where o.expiry >= 0.1\ncount(db.orders where .idem_key == key)"
+ref = "§8.4, §7.2"
+
+[[keyword]]
+word = "where"
+role = "condition"
+summary = "Restricts which generated cases every entry of this law group is tested on. Simple comparisons condition the generator directly; other cases are discarded. If more than half of an entry's cases are discarded it is reported as vacuous."
+example = "laws for o: OptionSpec where o.expiry > 0.0 { … }"
+ref = "§8.4, §8.5"
+
+[[keyword]]
+word = "where"
+role = "entry"
+summary = "Restricts which generated cases this entry is tested on. It follows the property, on a line of its own: at the outer level of the property a `where` is the entry's, while one in brackets is a filter. Simple comparisons condition the generator directly; other cases are discarded, and if more than half are, the entry is reported as vacuous."
+example = "delta: p.greeks(o, m).delta == slope(v, m.spot)\n    where o.expiry >= 0.1"
+ref = "§8.1, §8.4, §8.5"
+
+[[keyword]]
+word = "where"
+role = "filter"
+summary = "Filters a collection: keeps the rows for which the condition holds. Inside the condition, `.field` is a field of the current row; other names keep their meaning. In `R.f where p` the filter applies to R's rows before the projection."
+example = "count(db.orders where .idem_key == key)\nsum(db.Allocation.quantity_allocated where .stock == s.id)"
+ref = "§7.2"
+
+[[keyword]]
+word = "given"
+group = "clause"
+summary = "Fixes an input, a stored value or an external's response for this entry (or the whole law group). Use `= value` or `is Pattern`. Faults are values: `fails(3)`."
+example = "spot: increasing(v, m.spot) given o.right = Call\ndeclined: … given Payments.charge = Err(Declined)"
+ref = "§8.4"
+
+[[keyword]]
+word = "with"
+group = "clause"
+summary = "Copies a record with some fields changed."
+example = "p.price(o with { right: Put }, m)"
+ref = "§4.2"
+
+[[keyword]]
+word = "under"
+group = "clause"
+summary = "Sets the fault environment of a law group, or of one law after its property, which makes it stateful: it runs real code against a test database and recording fakes. `faults(X)` injects each declared error and a timeout at every call to X; `crash` stops and restarts the process between effectful steps."
+example = "laws for s: Shop, c: id under faults(Payments, Mailer), crash { … }"
+ref = "§8.6"
+
+[[keyword]]
+word = "tol"
+group = "clause"
+summary = "Sets the tolerance for numeric comparisons. `f64` comparisons must have one. Modes are std functions; with several, the comparison passes if any passes. On a container it is the default for every entry."
+example = "parity: … == m.spot - o.strike * df  tol rel(1e-9), abs(1e-12)"
+ref = "§8.2"
+
+[[keyword]]
+word = "except"
+group = "clause"
+summary = "Has two roles. On a law binder it excludes components (`p: Pricer except { MonteCarlo }`). On an entry it exempts specific code sites from a rule, and must be followed by `because`."
+example = "laws for p: Pricer except { MonteCarlo } { … }\nno_net_in_tx: not_inside(net, scope: db.transaction)\n    except { checkout::complete } because \"row locks block a second completion\""
+ref = "§8.4, §9"
+
+[[keyword]]
+word = "except"
+role = "binder"
+summary = "Excludes some components from an interface binder. Typical use: a stochastic implementation that can't satisfy exact laws, and is checked statistically in its own formula instead."
+example = "laws for p: Pricer except { MonteCarlo } { … }"
+ref = "§8.4"
+
+[[keyword]]
+word = "except"
+role = "entry"
+summary = "Exempts specific code sites from this entry, usually a rule. A reason is required (`because \"…\"`); without one, lint R001. Matches only at excepted sites are reported as *excepted*, not *holds*."
+example = "except { checkout::complete_checkout_with_payment } because \"row locks stop a second completion\""
+ref = "§9"
+
+[[keyword]]
+word = "because"
+group = "clause"
+summary = "The reason for an exception. It is required after `except`, and it shows up in reviews and in the report."
+example = "because \"row locks on checkout and payment stop a second concurrent completion\""
+ref = "§9"
+
+[[keyword]]
+word = "then"
+group = "clause"
+summary = "Sequencing: perform the action on the left, then check the condition on the right."
+example = "concurrently(s.place(c, l, k), s.place(c, l, k)) then count(db.orders where .idem_key == k) <= 1"
+ref = "§7.1"
+
+[[keyword]]
+word = "true"
+group = "clause"
+summary = "The boolean literal true."
+example = "sent: true"
+ref = "§3"
+
+[[keyword]]
+word = "false"
+group = "clause"
+summary = "The boolean literal false."
+example = "o.sent == false"
+ref = "§3"
+
+# ============================================================ built-in types
+
+[[type]]
+name = "bool"
+summary = "true or false."
+[[type]]
+name = "i32"
+summary = "32-bit signed integer. Overflow fails the case."
+[[type]]
+name = "i64"
+summary = "64-bit signed integer. Overflow fails the case."
+[[type]]
+name = "u32"
+summary = "32-bit unsigned integer. Overflow fails the case."
+[[type]]
+name = "u64"
+summary = "64-bit unsigned integer. Overflow fails the case."
+[[type]]
+name = "f64"
+summary = "IEEE-754 double, evaluated in source order with no reassociation. Comparisons need a `tol` (lint L001)."
+[[type]]
+name = "decimal"
+summary = "Exact decimal. Literals in a decimal context are read exactly, never via f64."
+[[type]]
+name = "string"
+summary = "UTF-8 text."
+[[type]]
+name = "bytes"
+summary = "A byte string."
+[[type]]
+name = "id"
+summary = "An opaque identifier, compared only for equality."
+[[type]]
+name = "date"
+summary = "A calendar date. Construct with `date(\"2026-11-18\")`."
+[[type]]
+name = "timestamp"
+summary = "An instant. Use `@tz(\"UTC\")` to state its time zone. Construct with `timestamp(\"…\")`."
+[[type]]
+name = "duration"
+summary = "A length of time. Prefer unit suffixes: `500[ms]`, `10[s]`."
+[[type]]
+name = "Option"
+generic = 1
+summary = "`Option<T>`: `Some(x)` or `None`."
+[[type]]
+name = "Result"
+generic = 2
+summary = "`Result<T, E>`: `Ok(x)` or `Err(e)`. In laws a call returning Result evaluates to its Ok value; an Err fails the case unless the call is on the left of `is`."
+[[type]]
+name = "List"
+generic = 1
+summary = "`List<T>`: an ordered collection. Generators include the empty and singleton lists. `xs.f` projects a field of every element."
+[[type]]
+name = "Set"
+generic = 1
+summary = "`Set<T>`: an unordered collection without duplicates. On sets, `<=` means subset."
+[[type]]
+name = "Map"
+generic = 2
+summary = "`Map<K, V>`: keys to values. `keys(m)` and `values(m)` give collections."
+
+# ============================================================ attributes
+
+[[attribute]]
+name = "requires"
+on = ["view", "fn", "interface"]
+signature = "@requires(P)  @requires(P && Q)  @requires(P || Q)"
+summary = "The permissions needed, as a formula over permission names (`||` for any of, `&&` for all of). On a view: who may open it. On an action: what it needs beyond its view. On an interface or operation: what the API demands. Views are checked to cover what they offer."
+example = "@requires(MANAGE_USERS || MANAGE_ORDERS)"
+ref = "§5.3"
+
+[[attribute]]
+name = "calls"
+on = ["fn"]
+signature = "@calls(Interface.operation)"
+summary = "The API operation a view action performs. The action must be permitted wherever it's offered, and offered only in states the operation allows."
+example = "fn cancel() @calls(OrderApi.cancel)"
+ref = "§5.3"
+
+[[attribute]]
+name = "opens"
+on = ["fn"]
+signature = "@opens(View)"
+summary = "A link: the view action opens another view instead of calling an API. Its parameters (or the view's) fill the target's params. Checked: shown only to people the target lets in, never hiding a target that's open to more people than the link's own `@requires`, followed only in states the target is shown in, and every view reachable from an `@entry`."
+example = "fn view_order(order: Order) @opens(OrderDetails) @when(order.status != Draft)"
+ref = "§5.3"
+
+[[attribute]]
+name = "lists"
+on = ["view"]
+signature = "@lists(param, …)"
+summary = "These params are each row of a list the view shows, not something it's opened with, so a link to the view needn't supply them."
+example = "view Extensions @lists(installation) { param installation: AppInstallation }"
+ref = "§5.3"
+
+[[attribute]]
+name = "entry"
+on = ["view"]
+signature = "@entry"
+summary = "A way in: a menu, or a page people open by its address. Once any view is an `@entry`, every other view must be reachable from one through `@opens` links."
+example = "view Sidebar @entry {\n    fn orders() @opens(Orders) @requires(MANAGE_ORDERS)\n}"
+ref = "§5.3"
+
+[[attribute]]
+name = "when"
+on = ["fn", "view"]
+signature = "@when(condition)"
+summary = "When a view offers this action, over the view's params. On the view itself: the states the whole screen is shown in. Checked against the called operation: for a state-changing operation (`@to`), every state the condition allows must have that transition in the machine."
+example = "fn cancel() @calls(OrderApi.cancel) @when(order.status != Canceled)"
+ref = "§5.3"
+
+[[attribute]]
+name = "from"
+on = ["fn"]
+signature = "@from(S, …)  @from(!S, …)"
+summary = "The states an operation may be called in when it doesn't change the state (an edit, a delete): the listed ones, or with `!` every state but those. An operation that changes the state uses `@to` instead, and its starting states follow from the machine."
+example = "fn edit_lines(order: Order) @from(Draft, Unconfirmed)\nfn request_invoice(order: Order) @from(!Draft, !Expired)"
+ref = "§5.3"
+
+[[attribute]]
+name = "to"
+on = ["fn"]
+signature = "@to(State)"
+summary = "The machine state this operation moves its row to (or several, when the outcome depends on the data). It may be called from states with a transition into every one, so that isn't written again. On a boolean flag, `@to(true)` / `@to(false)`: refused when the flag already has that value."
+example = "fn cancel(order: Order) -> Result<Order, OrderError> @to(Canceled)\nfn fulfill(order: Order) @to(Fulfilled, PartiallyFulfilled)\nfn activate(channel: Channel) @to(true)"
+ref = "§5.3"
+
+[[attribute]]
+name = "unit"
+on = ["type"]
+signature = "@unit(u)"
+summary = "The unit of measure of a type. `u` is an expression over declared units."
+example = "type Vol = f64 @unit(1/year^(1/2))"
+ref = "§4.3, §6"
+
+[[attribute]]
+name = "range"
+on = ["type"]
+signature = "@range(a..b)  @range(a..=b)  @range(a..)  @range(..=b)"
+summary = "Restricts values to a range, with Rust range semantics. Callers may only pass values in range, and generators produce only these, edges first."
+example = "qty: u32 @range(1..=99)"
+ref = "§4.3"
+
+[[attribute]]
+name = "where"
+on = ["type"]
+signature = "@where(predicate over self)"
+summary = "A predicate every value must satisfy. Comparisons with literals become generator bounds."
+example = "type Even = i64 @where(self % 2 == 0)"
+ref = "§4.3"
+
+[[attribute]]
+name = "key"
+on = ["field"]
+summary = "This frame field is the table's primary key."
+example = "frame orders { id: id @key }"
+ref = "§4.3"
+
+[[attribute]]
+name = "unique"
+on = ["field"]
+summary = "No two rows have the same value in this field."
+example = "idem_key: string @unique"
+ref = "§4.3"
+
+[[attribute]]
+name = "tz"
+on = ["type"]
+signature = "@tz(\"UTC\")"
+summary = "The time zone of a timestamp."
+example = "created: timestamp @tz(\"UTC\")"
+ref = "§4.3"
+
+[[attribute]]
+name = "grain"
+on = ["frame"]
+signature = "@grain(field)  @grain((a, b))"
+summary = "What one row means: one row per value of these fields. Changing it is a breaking change."
+example = "frame ProductExport @grain(variant) { product: id, variant: id, .. }"
+ref = "§5.2"
+
+[[attribute]]
+name = "concurrency"
+on = ["interface", "component"]
+signature = "@concurrency(shared | exclusive | immutable, linearizable: M)"
+values = ["shared", "exclusive", "immutable"]
+named = ["linearizable"]
+summary = "How the implementation may be shared between threads. `shared`: callable concurrently. `exclusive`: one caller at a time. `immutable`: no mutation after construction. `linearizable: M` checks concurrent histories against the sequential model component M."
+example = "interface Inventory @concurrency(shared, linearizable: SimpleInventory) { … }"
+ref = "§5.4, §14"
+
+[[attribute]]
+name = "delivery"
+on = ["interface", "component"]
+signature = "@delivery(at_most_once | at_least_once | exactly_once, send: op, receive: op | to: X.op)"
+values = ["at_most_once", "at_least_once", "exactly_once"]
+named = ["send", "receive", "to"]
+summary = "How often each message sent arrives. A message is the arguments of a call to `send:`; `receive:` gives it back (or `to:` names the external operation it leaves through). `at_least_once`: never lost, so receivers must tolerate repeats; `at_most_once`: never repeated, maybe lost; `exactly_once`: both."
+example = "interface Events @delivery(at_least_once, send: publish, receive: next) @ordering(per_key) { … }"
+ref = "§5.4"
+
+[[attribute]]
+name = "ordering"
+on = ["interface", "component"]
+signature = "@ordering(unordered | total | per_key)"
+values = ["unordered", "total", "per_key"]
+summary = "The order in which what `@delivery` carries arrives: a message whose send returned before another's started arrives first, for every pair (`total`) or for pairs under the same key (`per_key`: the send's parameter named `key`, or else its first)."
+example = "@ordering(per_key)"
+ref = "§5.4"
+
+[[attribute]]
+name = "retries"
+on = ["interface", "component", "fn"]
+signature = "@retries(n, backoff: exponential(d) | linear(d))"
+named = ["backoff"]
+summary = "How many times a failed call is retried, and the backoff between attempts."
+example = "@retries(5, backoff: exponential(10[s]))"
+ref = "§14"
+
+[[attribute]]
+name = "cancel_safe"
+on = ["fn"]
+summary = "Dropping (cancelling) this async operation part way is as if it never ran, or ran to the end: it loses no data and leaves no partial state. For the receive of `@delivery`, the message still arrives later."
+example = "async fn next() -> Event @cancel_safe"
+ref = "§5.4"
+
+[[attribute]]
+name = "public"
+on = ["surface"]
+signature = "@public(A, B, …)"
+summary = "The members of a surface that are public, so breaking changes to them are flagged."
+example = "surface graphql_schema @public(CheckoutComplete) {}"
+ref = "§14"
+
+[[attribute]]
+name = "allow"
+on = ["any declaration", "fn", "field", "entry"]
+signature = "@allow(lint_name, because: \"…\")"
+summary = "Turns one lint off for what the attribute follows: an item, an operation, a field or an entry. The reason is required, and an `@allow` that suppresses nothing is itself a lint (`unused_allow`). To change a lint for the whole project, use `[lint]` in `assay.toml`. `assay lints` lists the lints."
+example = "exact_cents: total(o) == sum(o.lines.price) @allow(float_compare, because: \"cents are whole numbers\")"
+ref = "§15.1"
+
+# ============================================================ effects
+
+[[effect]]
+name = "net"
+signature = "net  net(X)"
+summary = "Network access, optionally only to the external X."
+[[effect]]
+name = "fs.read"
+summary = "Reads files."
+[[effect]]
+name = "fs.write"
+summary = "Writes files."
+[[effect]]
+name = "db.read"
+summary = "Reads from a store. Use the store's own name: a store `db` gives `db.read`."
+[[effect]]
+name = "db.write"
+signature = "db.write(T, …)  db.write(T.column)"
+summary = "Writes these tables (or columns) of a store. Only components with this effect may write them: ownership follows from effects."
+[[effect]]
+name = "http.serve"
+summary = "Serves HTTP requests."
+[[effect]]
+name = "clock"
+summary = "Reads the wall clock. Tests run with a fixed clock."
+[[effect]]
+name = "random"
+summary = "Uses ambient entropy. Seeded pseudo-randomness is pure and needs no effect."
+[[effect]]
+name = "env"
+summary = "Reads environment variables."
+[[effect]]
+name = "process"
+summary = "Starts or signals processes."
+[[effect]]
+name = "storage.local"
+summary = "Browser or device local storage."
+[[effect]]
+name = "blocks"
+summary = "May block the thread. Rule `not_inside(blocks, scope: executor)` forbids it on an async executor."
+[[effect]]
+name = "await"
+summary = "Suspends at an await point. Rule `not_inside(await, scope: lock)` forbids holding a lock across one."
+
+# ============================================================ effect scopes (second argument of not_inside)
+
+[[scope]]
+name = "db.transaction"
+summary = "Code running inside a database transaction."
+[[scope]]
+name = "lock"
+summary = "Code running while holding a lock."
+[[scope]]
+name = "executor"
+summary = "Code running on an async executor thread."
+
+# ============================================================ std functions and values
+
+[[std]]
+name = "increasing"
+kind = "law form"
+signature = "increasing(e, x)"
+returns = "bool"
+summary = "`e` does not decrease as `x` increases, all else fixed. The test perturbs `x` upwards and compares."
+example = "spot: increasing(v, m.spot) given o.right = Call"
+[[std]]
+name = "decreasing"
+kind = "law form"
+signature = "decreasing(e, x)"
+returns = "bool"
+summary = "`e` does not increase as `x` increases, all else fixed."
+example = "decreasing(p.price(o, m), m.rate)"
+[[std]]
+name = "convex"
+kind = "law form"
+signature = "convex(e, x)"
+returns = "bool"
+summary = "`e` is convex in `x`: the midpoint value is at most the average of the two ends (butterfly spreads are non-negative)."
+example = "butterfly: convex(v, o.strike)"
+[[std]]
+name = "concave"
+kind = "law form"
+signature = "concave(e, x)"
+returns = "bool"
+summary = "`e` is concave in `x`."
+example = "concave(utility(w), w)"
+[[std]]
+name = "homogeneous"
+kind = "law form"
+signature = "homogeneous(e, x, y, …)"
+returns = "bool"
+summary = "Scaling all the listed inputs by the same factor scales `e` by that factor (degree 1)."
+example = "scaling: homogeneous(v, o.strike, m.spot)"
+[[std]]
+name = "slope"
+kind = "law form"
+signature = "slope(e, x)"
+returns = "f64"
+summary = "A finite-difference estimate of the derivative of `e` with respect to `x`. Use it as an oracle for analytic greeks; keep away from singularities."
+example = "delta: BlackScholes.greeks(o, m).delta == slope(BlackScholes.price(o, m), m.spot) tol abs(1e-3)"
+[[std]]
+name = "idempotent"
+kind = "law form"
+signature = "idempotent(call)"
+returns = "bool"
+summary = "Calling twice leaves the same state as calling once."
+example = "idempotent(t.run(args))"
+[[std]]
+name = "reference"
+kind = "formula check"
+signature = "reference(op, at: { param: v }[, stderr: k, seeds: n])"
+returns = "bool"
+summary = "Compares this formula's operation with another implementation, at the given parameter values. For stochastic methods, `stderr: k` allows k standard errors over `seeds: n` runs."
+example = "matches_closed_form: reference(BlackScholes.price, at: { steps: 2000 })  tol rel(2e-3)"
+[[std]]
+name = "converges"
+kind = "formula check"
+signature = "converges(param, order: p, over: [n1, n2, …][, tol: t])"
+returns = "bool"
+summary = "The error against the reference shrinks at order `p` as `param` grows through the listed values."
+example = "first_order: converges(steps, order: 1, over: [50, 100, 200, 400, 800, 1600])"
+[[std]]
+name = "abs"
+kind = "tolerance / maths"
+signature = "abs(x)"
+summary = "In `tol`: the two sides may differ by `x`, in the operands' unit. In an expression: the absolute value."
+example = "tol abs(1e-12)"
+[[std]]
+name = "rel"
+kind = "tolerance"
+signature = "rel(x)"
+summary = "The two sides may differ by `x · max(|a|, |b|)`."
+example = "tol rel(1e-9)"
+[[std]]
+name = "ulps"
+kind = "tolerance"
+signature = "ulps(n)"
+summary = "The two sides may differ by `n` units in the last place."
+example = "tol ulps(4)"
+[[std]]
+name = "exact"
+kind = "tolerance"
+summary = "Bitwise equality, stated explicitly."
+example = "tol exact"
+[[std]]
+name = "concurrently"
+kind = "stateful"
+signature = "concurrently(a, b, …)"
+summary = "Runs the actions concurrently, exploring a bounded set of interleavings at await points, deterministically. It finds races; it doesn't prove there are none. Follow with `then` to check the outcome."
+example = "concurrently(s.place(c, l, k), s.place(c, l, k)) then count(db.orders where .idem_key == k) <= 1"
+[[std]]
+name = "eventually"
+kind = "stateful"
+signature = "eventually(e)"
+returns = "bool"
+summary = "`e` holds once background work (tasks, relays, repair jobs) has run until idle."
+example = "eventually(for s in db.Stock: s.quantity_allocated == sum(…))"
+[[std]]
+name = "old"
+kind = "stateful"
+signature = "old(e)"
+summary = "The value of `e` before the action."
+example = "c.refund(t, amount) then t.refunded_value - old(t.refunded_value) <= amount"
+[[std]]
+name = "unchanged"
+kind = "stateful"
+signature = "unchanged(t, …)"
+returns = "bool"
+summary = "These tables or values are the same after the action as before."
+example = "s.place(c, lines, key) is Err(PaymentDeclined) && unchanged(db.orders, db.stock)"
+[[std]]
+name = "now"
+kind = "stateful"
+signature = "now()"
+returns = "timestamp"
+summary = "The test's fixed clock."
+example = "count(db.Reservation where .reserved_until < now()) == 0"
+[[std]]
+name = "faults"
+kind = "stateful"
+signature = "faults(X, …)"
+summary = "In `under`: inject each declared `Err` variant of these externals, plus a timeout, at every call."
+example = "under faults(Payments, Mailer), crash"
+[[std]]
+name = "crash"
+kind = "stateful"
+summary = "In `under`: stop the process between every pair of effectful operations, restart it, and run background components until idle. Invariants are checked after every step."
+example = "under faults(Payments), crash"
+[[std]]
+name = "fails"
+kind = "stateful"
+signature = "fails(n[, e])"
+summary = "In `given`: the external call fails `n` times, then succeeds. It fails with `Err(e)`, or by default with an `Err` drawn from those the operation declares."
+example = "given WebhookReceivers.receive = fails(3)"
+[[std]]
+name = "count"
+kind = "aggregate"
+signature = "count(C)"
+returns = "u64"
+summary = "The number of elements (rows, recorded calls) in a collection."
+example = "count(db.orders where .idem_key == key) <= 1"
+[[std]]
+name = "sum"
+kind = "aggregate"
+signature = "sum(C)"
+summary = "The sum of a collection of numbers."
+example = "sum(db.OrderLine.total_price_gross_amount where .order == o.id)"
+[[std]]
+name = "min"
+kind = "aggregate"
+signature = "min(C)  min(a, b)"
+summary = "The smallest element, or the smaller of two values. Needs equal units."
+[[std]]
+name = "max"
+kind = "aggregate"
+signature = "max(C)  max(a, b)"
+summary = "The largest element, or the larger of two values. Needs equal units."
+example = "max(m.spot - o.strike * df, 0)"
+[[std]]
+name = "len"
+kind = "aggregate"
+signature = "len(C)"
+returns = "u64"
+summary = "The length of a list, string or collection."
+[[std]]
+name = "unique"
+kind = "aggregate"
+signature = "unique(C)"
+returns = "bool"
+summary = "True when no two elements are equal."
+example = "unique(db.VoucherCode.code)"
+[[std]]
+name = "one"
+kind = "aggregate"
+signature = "one(C)"
+summary = "The single element of a collection. Fails the case if there are zero or several."
+example = "let code = one(db.VoucherCode where .code == c)"
+[[std]]
+name = "set"
+kind = "aggregate"
+signature = "set(C)"
+summary = "The elements as a set."
+[[std]]
+name = "reverse"
+kind = "aggregate"
+signature = "reverse(xs)"
+summary = "The list in reverse order."
+[[std]]
+name = "sort"
+kind = "aggregate"
+signature = "sort(xs)"
+summary = "The list in ascending order."
+[[std]]
+name = "keys"
+kind = "aggregate"
+signature = "keys(m)"
+summary = "The keys of a map."
+[[std]]
+name = "values"
+kind = "aggregate"
+signature = "values(m)"
+summary = "The values of a map."
+[[std]]
+name = "layers"
+kind = "rule"
+signature = "layers(A, B, …)"
+summary = "Dependencies only go downwards: from earlier to later in the list, never back up."
+example = "layering: layers(Api, Extensions, Commerce, Platform)"
+[[std]]
+name = "never_uses"
+kind = "rule"
+signature = "never_uses(A, B)"
+summary = "A never depends on B, directly or through imports and calls."
+example = "api_via_shop: never_uses(Api, db)"
+[[std]]
+name = "only_via"
+kind = "rule"
+signature = "only_via(A, B, via: [p, …])"
+summary = "A reaches B only through the listed seams."
+example = "hooks_seam: only_via(Commerce, Extensions, via: [plugins::manager])"
+[[std]]
+name = "only_effect"
+kind = "rule"
+signature = "only_effect(A, e)"
+summary = "Only A has the effect e."
+example = "http_edge: only_effect(Api, http.serve)"
+[[std]]
+name = "not_inside"
+kind = "rule"
+signature = "not_inside(effect, scope: s)"
+summary = "The effect never happens inside the scope: `db.transaction`, `lock` or `executor`."
+example = "no_net_in_tx: not_inside(net, scope: db.transaction)"
+[[std]]
+name = "every_declares"
+kind = "rule"
+signature = "every_declares(kind, property)"
+summary = "Every item of this kind declares the property, for example every mutation declares permissions."
+example = "permissions: every_declares(graphql.mutations, permissions)"
+[[std]]
+name = "latency"
+kind = "budget"
+signature = "latency(op, p50 | p95 | p99, load: rate)"
+summary = "The measured latency percentile of the operation under the given load."
+example = "place_p99: latency(Checkout.place, p99, load: 50[req/s]) <= 300[ms]"
+[[std]]
+name = "p50"
+kind = "budget"
+summary = "Median latency."
+[[std]]
+name = "p95"
+kind = "budget"
+summary = "95th percentile latency."
+[[std]]
+name = "p99"
+kind = "budget"
+summary = "99th percentile latency."
+[[std]]
+name = "measure"
+kind = "sketch"
+signature = "measure(cmd)"
+returns = "f64"
+summary = "Runs the command and reads one number from the last line of its output. For cheap sketch checks."
+example = "keyword_accuracy: measure(\"python scripts/accuracy.py\") >= 0.80"
+[[std]]
+name = "exp"
+kind = "maths"
+signature = "exp(x)"
+returns = "f64"
+summary = "e to the power x. The argument must be dimensionless."
+[[std]]
+name = "log"
+kind = "maths"
+signature = "log(x)"
+returns = "f64"
+summary = "Natural logarithm. The argument must be dimensionless."
+[[std]]
+name = "sqrt"
+kind = "maths"
+signature = "sqrt(x)"
+returns = "f64"
+summary = "Square root. Halves the powers of the argument's unit."
+[[std]]
+name = "pow"
+kind = "maths"
+signature = "pow(x, y)"
+returns = "f64"
+summary = "x to the power y. Prefer `x^y`."
+[[std]]
+name = "sin"
+kind = "maths"
+signature = "sin(x)"
+returns = "f64"
+summary = "Sine. The argument must be dimensionless."
+[[std]]
+name = "cos"
+kind = "maths"
+signature = "cos(x)"
+returns = "f64"
+summary = "Cosine. The argument must be dimensionless."
+[[std]]
+name = "date"
+kind = "value"
+signature = "date(\"YYYY-MM-DD\")"
+returns = "date"
+summary = "A date literal."
+[[std]]
+name = "timestamp"
+kind = "value"
+signature = "timestamp(\"…\")"
+returns = "timestamp"
+summary = "A timestamp literal (RFC 3339)."
+[[std]]
+name = "duration"
+kind = "value"
+signature = "duration(\"…\")"
+returns = "duration"
+summary = "A duration literal. Prefer a unit suffix: `10[s]`."
+[[std]]
+name = "exponential"
+kind = "value"
+signature = "exponential(d)"
+summary = "Exponential backoff starting at d, for `@retries`."
+example = "@retries(5, backoff: exponential(10[s]))"
+[[std]]
+name = "linear"
+kind = "value"
+signature = "linear(d)"
+summary = "Linear backoff of d per attempt, for `@retries`."
+[[std]]
+name = "Ok"
+kind = "value"
+signature = "Ok(x)"
+summary = "The success variant of `Result`."
+[[std]]
+name = "Err"
+kind = "value"
+signature = "Err(e)"
+summary = "The error variant of `Result`. In `given X.op = Err(Declined)`, the external answers with that error."
+[[std]]
+name = "Some"
+kind = "value"
+signature = "Some(x)"
+summary = "A present `Option` value."
+[[std]]
+name = "None"
+kind = "value"
+summary = "An absent `Option` value."
+
+# ============================================================ sketch entry names
+
+[[sketch_entry]]
+name = "goal"
+summary = "What the prototype is for, in one sentence."
+example = "goal: \"Upload a bank CSV, categorise rows by keyword, show monthly totals\""
+[[sketch_entry]]
+name = "skip"
+summary = "What the prototype deliberately leaves out."
+example = "skip: [\"auth\", \"persistence\"]"
+
+# ============================================================ store kinds and binding languages
+
+[[store_kind]]
+name = "postgres"
+summary = "A PostgreSQL database. The binding checks the declared tables against the migrations or the ORM."
+[[store_kind]]
+name = "object_storage"
+summary = "An object store such as S3 or GCS."
+[[store_kind]]
+name = "celery"
+summary = "A Celery task queue. Delivery is at least once."
+
+# A binding language and its entry kinds. `fits` lists what an entry of that kind may name: item
+# keywords, `fn` for a sketch's function, and `components` for one entry that maps every
+# component by a pattern. `arg` is what the kind takes: `path` (one string), `pattern` (one
+# string with `{name}`) or `none`.
+[[bind_lang]]
+name = "rust"
+summary = "The Rust binding: interfaces map to traits, records, enums and components to types (spec/bindings/rust.md)."
+kinds = [
+    { name = "trait", fits = ["interface", "external"], arg = "path", summary = "A trait, by its path from the crate root: `trait(\"pricing::Pricer\")`." },
+    { name = "type", fits = ["record", "enum", "component", "type"], arg = "path", summary = "A struct, enum or type alias, by its path: `type(\"pricing::models::BlackScholes\")`." },
+    { name = "function", fits = ["fn"], arg = "path", summary = "A free function, by its path: `function(\"categorise::core::categorise\")`." },
+    { name = "module", fits = ["component", "subsystem"], arg = "path", summary = "A module, by its path: `module(\"shop::checkout\")`." },
+    { name = "file", fits = ["surface"], arg = "path", summary = "A file whose contents a surface reads, relative to the crate: `file(\"schema.graphql\")`." },
+]
+[[bind_lang]]
+name = "python"
+summary = "The Python binding."
+kinds = [
+    { name = "function", fits = ["fn", "interface", "component"], arg = "path", summary = "A function, as `module:name`: `function(\"saleor.tax.calculations:calculate_flat_rate_tax\")`." },
+    { name = "class", fits = ["interface", "external", "component", "record", "enum"], arg = "path", summary = "A class, as `module:Name`." },
+    { name = "module", fits = ["component", "subsystem"], arg = "path", summary = "A module, by its dotted path." },
+    { name = "django_app", fits = ["components"], arg = "pattern", summary = "One Django app per component: `components = django_app(\"saleor/{name}\")`." },
+    { name = "django_models", fits = ["store"], arg = "none", summary = "A store's tables are the project's Django models." },
+    { name = "celery", fits = ["store"], arg = "none", summary = "A task queue is Celery." },
+    { name = "celery_tasks", fits = ["interface"], arg = "path", summary = "An interface's operations are the Celery tasks under a package." },
+    { name = "file", fits = ["surface"], arg = "path", summary = "A file whose contents a surface reads, relative to the root." },
+]
+[[bind_lang]]
+name = "typescript"
+summary = "The TypeScript binding: views map to routes (`route(\"/orders/:id\")`) and components."
+kinds = [
+    { name = "route", fits = ["view"], arg = "path", summary = "A route: `route(\"/orders/:id\")`." },
+    { name = "component", fits = ["view", "component"], arg = "path", summary = "A UI component, as `file:Name`." },
+    { name = "function", fits = ["fn", "interface", "component"], arg = "path", summary = "A function, as `file:name`." },
+    { name = "module", fits = ["component", "subsystem"], arg = "path", summary = "A module, by its file." },
+    { name = "file", fits = ["surface"], arg = "path", summary = "A file whose contents a surface reads." },
+]

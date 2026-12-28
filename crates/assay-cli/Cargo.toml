@@ -1,0 +1,21 @@
+[package]
+name = "assay-cli"
+description = "The `assay` command: check specs, draw graphs, emit tests, and explain the language"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "assay"
+path = "src/main.rs"
+
+[dependencies]
+assay-bind-rust = { path = "../assay-bind-rust" }
+assay-check = { path = "../assay-check" }
+assay-facts = { path = "../assay-facts" }
+assay-graph = { path = "../assay-graph" }
+assay-ir = { path = "../assay-ir" }
+assay-syntax = { path = "../assay-syntax" }
+serde_json = "1"
+toml = "0.8"

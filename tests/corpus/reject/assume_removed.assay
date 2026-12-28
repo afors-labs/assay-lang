@@ -1,0 +1,5 @@
+package t
+laws for a: A {
+    assume a > 0
+    ok: a > 0
+}

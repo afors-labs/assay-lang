@@ -1,0 +1,165 @@
+(* Assay grammar (draft, 0.1). Semantics are in reference.md.
+
+   Notation: { x } = zero or more, [ x ] = optional, "x" = token, a | b = choice.
+   Assay is free form: line breaks and spacing never matter, and nothing separates clauses
+   or members. Every member and clause starts with a keyword or `name:`, so no separator is
+   needed (reference §3).
+
+   This grammar is LALR(1) with no conflicts, and has 45 keywords. It holds structure only.
+   Vocabulary (rule kinds, law kinds, faults, tolerance modes, interface properties) is
+   provided by `std` as functions and attributes (reference §14). *)
+
+file            = package_decl { top } ;
+top             = use_decl | item ;
+(* An attribute follows what it describes: an item's or frame's name, a `fn`'s signature,
+   or a type (reference §3). *)
+package_decl    = "package" path ;
+use_decl        = "use" name [ "::" use_rest ] ;
+use_rest        = use_item | "*" | "{" use_item { "," use_item } [ "," ] "}" ;
+use_item        = any_name [ "::" use_rest ] ;
+
+item            = unit_decl | type_decl | record | enum
+                | interface | external | component | view
+                | subsystem | store | frame | surface | machine
+                | invariants | laws | formula | rules | budgets
+                | sketch | open_decl | free_decl | bind ;
+
+(* ---- names, paths, attributes ---- *)
+name            = IDENT ;
+any_name        = IDENT | KEYWORD ;                (* after "::", ".", "@", and as a binding kind *)
+path            = name { "::" any_name } ;
+coll_path       = path { "." ( any_name | "*" ) } ; (* db.Order.status, tasks.*  ("*" last only) *)
+glob            = path [ "*" ] ;
+globs           = glob { "," glob } ;
+attribute       = "@" any_name [ "(" [ args ] ")" ] ;
+
+(* ---- types ---- *)
+unit_decl       = "unit" name [ "=" expr ] ;       (* unit month = year / 12 *)
+type_decl       = "type" name [ "=" type_expr ] ;   (* without "=": an opaque type *)
+type_expr       = type_ref { attribute } ;
+type_ref        = path [ "<" type_expr { "," type_expr } ">" ]
+                | "(" [ type_expr { "," type_expr } ] ")" ;
+record          = "record" name "{" [ record_member { "," record_member } [ "," ] ] "}" ;
+record_member   = field | ".." ;   (* `..`: more fields may exist *)
+field           = name ":" type_expr ;
+enum            = "enum" name "{" [ variant { "," variant } [ "," ] ] "}" ;
+variant         = name [ "(" type_expr { "," type_expr } ")"
+                       | "{" field { "," field } [ "," ] "}" ] ;
+
+(* ---- interfaces, externals, components and views: one body grammar ---- *)
+interface       = "interface" name { attribute } body ;
+external        = "external" name { attribute } body ;
+component       = "component" name { attribute } body ;
+view            = "view" name { attribute } body ;   (* a screen: §5.3 *)
+body            = "{" { member } "}" ;
+member          = fn_sig
+                | effects
+                | "provides" path { "," path }
+                | "uses" path { "," path }
+                | "param" name ":" type_expr ;
+fn_sig          = [ "async" ] "fn" name "(" [ param { "," param } [ "," ] ] ")"
+                  [ "->" type_ref ] { attribute } [ "{" [ effects ] "}" ] ;   (* fn f() -> T @calls(X) { effects net } *)
+param           = name ":" type_expr ;
+effects         = "effects" ( "none" | effect { "," effect } ) ;
+effect          = name { "." name } [ "(" coll_path { "," coll_path } ")" ] ;
+
+(* ---- system structure ---- *)
+subsystem       = "subsystem" name "{" [ path { "," path } [ "," ] ] "}" ;
+store           = "store" name ":" name [ "{" { frame } "}" ] ;
+frame           = "frame" name { attribute } "{" [ frame_member { "," frame_member } [ "," ] ] "}" ;
+frame_member    = field | ".." ;
+surface         = "surface" name { attribute } body ;   (* the file it locks is named in `bind` *)
+machine         = "machine" name [ "for" coll_path ] "{" { transition } "}" ;
+transition      = name "->" name { "|" name } ;
+
+(* ---- checked clauses: one shape everywhere ----
+   name: body [given …] [where …] [under …] [tol …] [except { … }] [because "…"]
+   An entry's qualifiers come in this order, each at most once. Only a law's entry takes
+   `under`. In its body, a `where` at the
+   outer level (not in brackets) is the entry's, not a filter: a body is a bool, and a bool
+   isn't filtered. *)
+invariants      = "invariants" [ tolerance ] "{" { entry } "}" ;
+rules           = "rules" "{" { entry } "}" ;
+budgets         = "budgets" "{" { entry } "}" ;
+formula         = "formula" path "." name "{" { law_stmt } "}" ;
+laws            = "laws" "for" binder { "," binder } { law_mod } "{" { laws_stmt } "}" ;
+binder          = name ":" type_expr [ "except" "{" globs "}" ]     (* generated values *)
+                | name "in" coll_path ;                             (* existing data *)
+law_mod         = "where" cond
+                | "given" given { "," given }
+                | "under" cond { "," cond }                         (* under faults(X), crash *)
+                | tolerance ;
+given           = target "=" cond | target "is" pattern ;
+target          = name { "." any_name } ;
+law_stmt        = let_stmt | entry ;
+laws_stmt       = let_stmt | law_entry ;
+let_stmt        = "let" name [ ":" type_expr ] "=" expr ;
+entry           = name ":" entry_expr entry_conds entry_rest ;
+law_entry       = name ":" entry_expr entry_conds [ "under" cond { "," cond } ] entry_rest ;
+entry_conds     = [ "given" given { "," given } ] [ "where" cond ] ;
+entry_rest      = [ tolerance ] [ "except" "{" globs "}" ] [ "because" STRING ] { attribute } ;
+entry_expr      = entry_implies [ "then" entry_expr ] ;             (* expr, with no filter *)
+entry_implies   = entry_quant [ "=>" entry_implies ] ;              (* at its outer level  *)
+entry_quant     = "for" name "in" postfix [ "where" or_expr ] ":" entry_quant
+                | or_expr ;
+tolerance       = "tol" cond { "," cond } ;                         (* tol rel(1e-9), abs(1e-12) *)
+
+(* ---- sketches and decisions ---- *)
+sketch          = "sketch" STRING "{" { sketch_stmt } "}" ;
+sketch_stmt     = law_stmt | fn_sig | effects | laws | open_decl ;
+open_decl       = "open" STRING ;
+free_decl       = "free" STRING "{" { STRING } "}" ;
+
+(* ---- bindings ---- *)
+bind            = "bind" path "=" name "(" STRING ")" "{" { bind_entry } "}" ;
+bind_entry      = name "=" any_name [ "(" [ args ] ")" ] ;
+
+(* ---- expressions (lowest precedence first) ---- *)
+expr            = implies [ "then" expr ] ;                        (* run, then check *)
+implies         = quant [ "=>" implies ] ;
+quant           = "for" name "in" postfix [ "where" or_expr ] ":" quant
+                | filter ;
+filter          = or_expr [ "where" or_expr ] ;
+or_expr         = and_expr { "||" and_expr } ;
+and_expr        = comparison { "&&" comparison } ;
+comparison      = range { cmp_op range }                           (* a <= b <= c *)
+                | range "is" pattern
+                | range "in" range ;
+cmp_op          = "==" | "!=" | "<=" | ">=" | "<" | ">" ;
+range           = sum ( ".." | "..=" ) sum | ( ".." | "..=" ) sum | sum ;
+open_range      = sum ".." ;   (* only as a whole argument or list element: @range(0..), (0..) *)
+sum             = product { ( "+" | "-" ) product } ;
+product         = unary { ( "*" | "/" | "%" ) unary } ;
+unary           = ( "-" | "!" ) unary | power ;
+power           = postfix [ "^" unary ] ;
+postfix         = primary { "." any_name | "(" [ args ] ")" | "with" record_init } ;
+primary         = NUMBER | NUMBER_UNIT | STRING | "true" | "false"
+                | path [ record_init ]
+                | record_init                                      (* { steps: 2000 } *)
+                | "." any_name                                     (* a row field inside `where` *)
+                | "(" [ args ] ")"
+                | list_lit ;
+args            = arg { "," arg } [ "," ] ;
+arg             = expr | open_range | ( name | "because" ) ":" ( expr | open_range ) ;  (* named argument *)
+list_lit        = "[" [ elem { "," elem } [ "," ] ] "]" ;
+elem            = expr | open_range ;
+record_init     = "{" [ field_init { "," field_init } [ "," ] ] "}" ;
+field_init      = name ":" expr ;
+pattern         = "_" | NUMBER | STRING | path [ "(" pattern { "," pattern } ")" ] ;
+
+(* cond: the same as or_expr, but without a bare record literal (`path { … }` or `{ … }`),
+   so that `where x == y {` never reads `y { … }` as a record. Parenthesise one if needed. *)
+cond            = or_expr (* without a bare record literal *) ;
+
+(* ---- lexical ---- *)
+NUMBER          = digit { digit | "_" } [ "." digit { digit } ] [ ( "e" | "E" ) [ "+" | "-" ] digit { digit } ] ;
+NUMBER_UNIT     = NUMBER "[" unit text "]" ;                        (* no space: 500[ms], 50[req/s] *)
+STRING          = '"' { char | escape } '"' ;
+IDENT           = ( letter | "_" ) { letter | digit | "_" } ;
+COMMENT         = "//" { any char except newline } ;               (* "///" is a doc comment *)
+KEYWORD         = "package" | "use" | "unit" | "type" | "record" | "enum" | "interface" | "external"
+                | "component" | "subsystem" | "store" | "frame" | "surface" | "view" | "machine" | "invariants"
+                | "laws" | "formula" | "rules" | "budgets" | "sketch" | "bind" | "open" | "free"
+                | "fn" | "async" | "provides" | "uses" | "param" | "effects" | "none"
+                | "let" | "for" | "in" | "is" | "where" | "given" | "with" | "under" | "tol"
+                | "except" | "because" | "then" | "true" | "false" ;

@@ -1,0 +1,13 @@
+[package]
+name = "pricing"
+description = "An implementation of examples/pricing/options.assay, checked by the tests Assay emits"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dev-dependencies]
+assay-runtime = { path = "../../../crates/assay-runtime" }
+
+# The emitted tests price thousands of options; run them optimised.
+[profile.test]
+opt-level = 3

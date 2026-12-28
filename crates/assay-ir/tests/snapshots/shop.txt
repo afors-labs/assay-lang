@@ -1,0 +1,55 @@
+invariant stock    -- spec.assay:49
+  holds for s in db.stock: s.available >= 0
+
+invariant charged    -- spec.assay:50
+  holds for o in db.orders: o.state in [OrderState::Paid, OrderState::Shipped] => count(Payments.charge where it.idem_key == o.idem_key && it.ok) == 1
+
+invariant notified    -- spec.assay:52
+  holds eventually(for o in db.orders: o.state == OrderState::Paid => count(db.outbox where it.order == o.id && it.event == "order_paid") == 1)
+
+law idempotent    -- spec.assay:60
+  for   s: Shop = Shop
+        c: id
+        lines: List<Line>
+        key: string
+  keep  count(db.orders where it.idem_key == key) == 0
+  keep  for l in lines: sum(db.stock[].available where it.sku == l.sku) >= sum(lines[].qty where it.sku == l.sku)
+  under faults(Payments, Mailer), crash
+  holds concurrently(s.place(c, lines, key), s.place(c, lines, key)) then count(db.orders where it.idem_key == key) <= 1
+
+law declined    -- spec.assay:62
+  for   s: Shop = Shop
+        c: id
+        lines: List<Line>
+        key: string
+  fix   Payments.charge = Err(PayError::Declined)
+  keep  count(db.orders where it.idem_key == key) == 0
+  keep  for l in lines: sum(db.stock[].available where it.sku == l.sku) >= sum(lines[].qty where it.sku == l.sku)
+  under faults(Payments, Mailer), crash
+  holds s.place(c, lines, key) is Err(CheckoutError::PaymentDeclined) && unchanged(db.orders, db.stock)
+
+budget place_p99    -- spec.assay:67
+  holds latency(Checkout.place, p99, load: 50.0[req/s]) <= 300.0[ms]
+
+-- definitions
+enum CheckoutError { OutOfStock(id), PaymentDeclined, PaymentUnavailable }
+record Line { sku: id, qty: u32 @range(1..=99), price: Money = decimal @unit(GBP) @range(0..) }
+enum MailError { Bounced, Unavailable }
+enum OrderState { Pending, Paid, Shipped, Cancelled }
+enum PayError { Declined, Unavailable }
+interface Checkout
+    async fn place(customer: id, lines: List<Line>, idem_key: string) -> Result<id, CheckoutError>
+external Mailer
+    async fn send(customer: id, template: string) -> Result<(), MailError>
+external Payments
+    async fn charge(amount: Money = decimal @unit(GBP) @range(0..), idem_key: string) -> Result<id, PayError>
+component Relay uses Mailer writes db.outbox
+component Shop provides Checkout uses Payments writes db.orders, db.stock, db.outbox
+    async fn place(customer: id, lines: List<Line>, idem_key: string) -> Result<id, CheckoutError>
+store db: postgres
+    table orders { id: id @key, customer: id, state: OrderState, total: Money = decimal @unit(GBP) @range(0..), idem_key: string @unique }
+    table stock { sku: id @key, available: i64 }
+    table outbox { id: id @key, order: id, event: string, sent: bool }
+machine OrderState for db.orders.state starts Pending { Pending -> Paid, Pending -> Cancelled, Paid -> Shipped, Paid -> Cancelled }
+
+note: spec.assay:38: `rules` are checked against code facts (the binding), so they aren't lowered

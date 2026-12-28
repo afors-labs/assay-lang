@@ -1,0 +1,4 @@
+// An attribute goes after what it describes: `view Orders @requires(MANAGE_ORDERS) { … }`.
+package t
+@requires(MANAGE_ORDERS)
+view Orders { uses OrderApi }

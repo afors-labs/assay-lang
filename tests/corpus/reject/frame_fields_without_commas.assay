@@ -1,0 +1,6 @@
+// Frame fields are separated by commas, as in a record.
+package t
+frame Row {
+    id: id @key
+    name: string
+}

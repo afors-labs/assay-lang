@@ -1,0 +1,5 @@
+package examples::concurrency
+
+// The Rust implementation in concurrency/rust (spec/bindings/rust.md). The root is relative to
+// the project (examples/assay.toml). Every name is at the crate root under the spec's name.
+bind examples::concurrency = rust("concurrency/rust") {}

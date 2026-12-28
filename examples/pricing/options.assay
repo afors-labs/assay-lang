@@ -1,0 +1,96 @@
+/// European options on a non-dividend-paying underlying.
+/// Three pricers must agree: a closed form, a binomial tree and Monte Carlo.
+package examples::pricing::options
+
+use std::units::year
+
+/// Any single currency. It's never converted, so mixing currencies is a unit error.
+unit CCY
+
+type Price = f64 @unit(CCY) @range(0.0..)
+type Money = f64 @unit(CCY) @range(1.0..=1000.0)
+/// Continuously compounded.
+type Rate = f64 @unit(1/year) @range(-0.02..=0.15)
+/// Zero is in range on purpose: every exact pricer must handle the degenerate case.
+type Vol = f64 @unit(1/year^(1/2)) @range(0.0..=1.5)
+/// Zero is in range on purpose: pricing an expired option is an error.
+type Years = f64 @unit(year) @range(0.0..=10.0)
+
+enum Right { Call, Put }
+record OptionSpec { right: Right, strike: Money, expiry: Years }
+record Market { spot: Money, rate: Rate, vol: Vol }
+record Greeks { delta: f64 @range(-1.0..=1.0), gamma: f64 @unit(1/CCY) @range(0.0..) }
+enum PricingError { Expired }
+
+interface Pricer {
+    fn price(option: OptionSpec, market: Market) -> Result<Price, PricingError>
+    fn greeks(option: OptionSpec, market: Market) -> Result<Greeks, PricingError>
+    effects none
+}
+
+component BlackScholes { provides Pricer }
+component Binomial {
+    provides Pricer
+    param steps: u32 @range(10..=5000)
+}
+component MonteCarlo {
+    provides Pricer
+    param paths: u32 @range(1000..)
+    param seed: u64
+}
+
+/// Exact pricers. Monte Carlo is checked statistically in its formula instead.
+laws for p: Pricer except { MonteCarlo }, o: OptionSpec, m: Market
+    where o.expiry > 0.0 tol rel(1e-9), abs(1e-12) {
+    let v = p.price(o, m)
+    let df = exp(-m.rate * o.expiry)
+
+    bounds: max(m.spot - o.strike * df, 0) <= v <= m.spot given o.right = Call
+    parity: p.price(o with { right: Call }, m) - p.price(o with { right: Put },
+        m) == m.spot - o.strike * df tol rel(1e-9), abs(1e-9)
+    scaling: homogeneous(v, o.strike, m.spot)
+    spot: increasing(v, m.spot) given o.right = Call
+    butterfly: convex(v, o.strike)
+    zero_vol: v == max(m.spot - o.strike * df, 0) given o.right = Call, m.vol = 0
+}
+
+laws for p: Pricer, o: OptionSpec, m: Market given o.expiry = 0 {
+    expired: p.price(o, m) is Err(Expired)
+}
+
+laws for o: OptionSpec, m: Market where o.expiry >= 0.1 && m.vol >= 0.01 {
+    delta: BlackScholes.greeks(o, m).delta == slope(BlackScholes.price(o, m), m.spot) tol abs(1e-3)
+}
+
+/// Only the closed form is monotone in volatility: tree prices oscillate in their parameters.
+laws for o: OptionSpec, m: Market where o.expiry > 0.0 {
+    vega: increasing(BlackScholes.price(o, m), m.vol) tol abs(1e-12)
+}
+
+formula BlackScholes.price {
+    atm_call: price(OptionSpec(Call, 100, 1), Market(100, 0.05, 0.2)) == 10.4506 tol abs(1e-4)
+    atm_put: price(OptionSpec(Put, 100, 1), Market(100, 0.05, 0.2)) == 5.5735 tol abs(1e-4)
+}
+
+formula Binomial.price {
+    matches_closed_form: reference(BlackScholes.price, at: { steps: 2000 }) tol rel(5e-3), abs(2e-3)
+    /// With almost no randomness the tree is exact, and there is no error left to shrink.
+    first_order: converges(steps, order: 1, over: [50, 100, 200, 400, 800, 1600])
+        where market.vol >= 0.05 && option.expiry >= 0.1
+}
+
+formula MonteCarlo.price {
+    /// The standard error says little when a few paths carry the mean: past a total volatility
+    /// of 1, and on an option worth almost nothing.
+    within_3_stderr: reference(BlackScholes.price, at: { paths: 20_000 }, stderr: 3, seeds: 32)
+        where market.vol * sqrt(option.expiry) <= 1.0
+        tol abs(1e-3)
+    half_order: converges(paths, order: 0.5, over: [1_000, 4_000, 16_000, 64_000])
+}
+
+open "Day count convention for expiry: ACT/365F or ACT/360?"
+
+free "Monte Carlo variance reduction technique" {
+    "MonteCarlo.price stays within 3 stderr of BlackScholes.price"
+    "no new dependencies"
+}

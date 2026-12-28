@@ -1,0 +1,2 @@
+package t
+component A { writes db.x }

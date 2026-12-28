@@ -1,0 +1,11 @@
+[package]
+name = "pricing-java"
+description = "Runs the tests Assay emits for examples/pricing/options.assay against Pricing.java, over the driver protocol"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# src/lib.rs is generated: `assay emit rust ../options.assay --crate pricing_java --driver "java -cp out Pricing"`.
+# Build the subject first (Java 17 or later on the PATH): `./build.sh`.
+[dependencies]
+assay-runtime = { path = "../../../crates/assay-runtime" }

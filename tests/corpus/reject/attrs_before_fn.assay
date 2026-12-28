@@ -1,0 +1,5 @@
+// An attribute goes after what it describes: `fn cancel() @calls(OrderApi.cancel)`.
+package t
+view Orders {
+    @calls(OrderApi.cancel) fn cancel()
+}

@@ -1,0 +1,4 @@
+package t
+invariants {
+    survives: 1 > 0 under crash
+}

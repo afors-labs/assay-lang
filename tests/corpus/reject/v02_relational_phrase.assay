@@ -1,0 +1,4 @@
+package t
+laws for v: V, m: M {
+    spot: v increasing in m.spot
+}

@@ -1,0 +1,420 @@
+==================
+An entry's outer where is the entry's
+==================
+
+package t
+invariants {
+    paid: count(db.Order where .status == Paid) >= 0 where x > 0
+}
+
+---
+
+(source_file
+  (package_declaration
+    (path
+      (identifier)))
+  (invariants_block
+    (entry
+      (identifier)
+      (comparison
+        (call_expression
+          (path
+            (identifier))
+          (arguments
+            (filter_expression
+              (field_expression
+                (path
+                  (identifier))
+                (identifier))
+              (comparison
+                (row_field
+                  (identifier))
+                (comparison_operator)
+                (path
+                  (identifier))))))
+        (comparison_operator)
+        (number))
+      (where_clause
+        (comparison
+          (path
+            (identifier))
+          (comparison_operator)
+          (number))))))
+
+==================
+In brackets, where filters
+==================
+
+package t
+laws for o: Order {
+    some: (xs where .ok) == ys
+}
+
+---
+
+(source_file
+  (package_declaration
+    (path
+      (identifier)))
+  (laws_block
+    (generated_binder
+      (identifier)
+      (type_expression
+        (type_reference
+          (path
+            (identifier)))))
+    (entry
+      (identifier)
+      (comparison
+        (parenthesized
+          (arguments
+            (filter_expression
+              (path
+                (identifier))
+              (row_field
+                (identifier)))))
+        (comparison_operator)
+        (path
+          (identifier))))))
+
+==================
+A law entry takes under; qualifiers in order
+==================
+
+package t
+laws for p: Pricer except { MonteCarlo }, o: OptionSpec where o.expiry > 0.0 tol rel(1e-9) {
+    let v = p.price(o, m)
+    once: idempotent(v) given o.right = Call where o.strike > 1 under crash tol abs(1e-3) because "edge"
+}
+
+---
+
+(source_file
+  (package_declaration
+    (path
+      (identifier)))
+  (laws_block
+    (generated_binder
+      (identifier)
+      (type_expression
+        (type_reference
+          (path
+            (identifier))))
+      (glob
+        (path
+          (identifier))))
+    (generated_binder
+      (identifier)
+      (type_expression
+        (type_reference
+          (path
+            (identifier)))))
+    (where_clause
+      (comparison
+        (field_expression
+          (path
+            (identifier))
+          (identifier))
+        (comparison_operator)
+        (number)))
+    (tolerance
+      (call_expression
+        (path
+          (identifier))
+        (arguments
+          (number))))
+    (let_statement
+      (identifier)
+      (call_expression
+        (field_expression
+          (path
+            (identifier))
+          (identifier))
+        (arguments
+          (path
+            (identifier))
+          (path
+            (identifier)))))
+    (entry
+      (identifier)
+      (call_expression
+        (path
+          (identifier))
+        (arguments
+          (path
+            (identifier))))
+      (given_clause
+        (given
+          (target
+            (identifier)
+            (identifier))
+          (path
+            (identifier))))
+      (where_clause
+        (comparison
+          (field_expression
+            (path
+              (identifier))
+            (identifier))
+          (comparison_operator)
+          (number)))
+      (under_clause
+        (path
+          (identifier)))
+      (tolerance
+        (call_expression
+          (path
+            (identifier))
+          (arguments
+            (number))))
+      (string))))
+
+==================
+A condition's brace opens the block, not a record
+==================
+
+package t
+laws for o: O where o.a == b {
+    x: o with { a: 1 } == O { a: 1, b: 2 }
+}
+
+---
+
+(source_file
+  (package_declaration
+    (path
+      (identifier)))
+  (laws_block
+    (generated_binder
+      (identifier)
+      (type_expression
+        (type_reference
+          (path
+            (identifier)))))
+    (where_clause
+      (comparison
+        (field_expression
+          (path
+            (identifier))
+          (identifier))
+        (comparison_operator)
+        (path
+          (identifier))))
+    (entry
+      (identifier)
+      (comparison
+        (with_expression
+          (path
+            (identifier))
+          (record_init
+            (field_init
+              (identifier)
+              (number))))
+        (comparison_operator)
+        (record_literal
+          (path
+            (identifier))
+          (record_init
+            (field_init
+              (identifier)
+              (number))
+            (field_init
+              (identifier)
+              (number))))))))
+
+==================
+Open ranges only in brackets; units on numbers
+==================
+
+package t
+type Q = u32 @range(1..) @unit(1/year^(1/2))
+budgets {
+    fast: latency(api.get) <= 500[ms] where n in (0..)
+}
+
+---
+
+(source_file
+  (package_declaration
+    (path
+      (identifier)))
+  (type_declaration
+    (identifier)
+    (type_expression
+      (type_reference
+        (path
+          (identifier)))
+      (attribute
+        (identifier)
+        (arguments
+          (open_range
+            (number))))
+      (attribute
+        (identifier)
+        (arguments
+          (multiplicative_expression
+            (number)
+            (power_expression
+              (path
+                (identifier))
+              (parenthesized
+                (arguments
+                  (multiplicative_expression
+                    (number)
+                    (number))))))))))
+  (budgets_block
+    (entry
+      (identifier)
+      (comparison
+        (call_expression
+          (path
+            (identifier))
+          (arguments
+            (field_expression
+              (path
+                (identifier))
+              (identifier))))
+        (comparison_operator)
+        (number_with_unit))
+      (where_clause
+        (in_expression
+          (path
+            (identifier))
+          (parenthesized
+            (arguments
+              (open_range
+                (number)))))))))
+
+==================
+Keywords are names after a dot, a path separator and an at sign
+==================
+
+package t::type
+use std::units::year
+interface I {
+    async fn get(id: id) -> Result<Order, E> @calls(db.type) { effects net, db.write(Order) }
+}
+bind shop = rust("crate") { get = fn(I.get) }
+
+---
+
+(source_file
+  (package_declaration
+    (path
+      (identifier)
+      (identifier)))
+  (use_declaration
+    (identifier)
+    (use_item
+      (identifier)
+      (use_item
+        (identifier))))
+  (interface_declaration
+    (identifier)
+    (body
+      (function_signature
+        (identifier)
+        (parameter
+          (identifier)
+          (type_expression
+            (type_reference
+              (path
+                (identifier)))))
+        (type_reference
+          (path
+            (identifier))
+          (type_expression
+            (type_reference
+              (path
+                (identifier))))
+          (type_expression
+            (type_reference
+              (path
+                (identifier)))))
+        (attribute
+          (identifier)
+          (arguments
+            (field_expression
+              (path
+                (identifier))
+              (identifier))))
+        (effects
+          (effect
+            (identifier))
+          (effect
+            (identifier)
+            (identifier)
+            (collection_path
+              (path
+                (identifier))))))))
+  (bind_declaration
+    (path
+      (identifier))
+    (identifier)
+    (string)
+    (bind_entry
+      (identifier)
+      (identifier)
+      (arguments
+        (field_expression
+          (path
+            (identifier))
+          (identifier))))))
+
+==================
+An entry allows a lint
+==================
+
+package t
+laws for a: Area, b: Box {
+    exact: a.area(b) == b.w * b.h @allow(float_compare, because: "whole numbers")
+}
+
+---
+
+(source_file
+  (package_declaration
+    (path
+      (identifier)))
+  (laws_block
+    (generated_binder
+      (identifier)
+      (type_expression
+        (type_reference
+          (path
+            (identifier)))))
+    (generated_binder
+      (identifier)
+      (type_expression
+        (type_reference
+          (path
+            (identifier)))))
+    (entry
+      (identifier)
+      (comparison
+        (call_expression
+          (field_expression
+            (path
+              (identifier))
+            (identifier))
+          (arguments
+            (path
+              (identifier))))
+        (comparison_operator)
+        (multiplicative_expression
+          (field_expression
+            (path
+              (identifier))
+            (identifier))
+          (field_expression
+            (path
+              (identifier))
+            (identifier))))
+      (attribute
+        (identifier)
+        (arguments
+          (path
+            (identifier))
+          (named_argument
+            (identifier)
+            (string)))))))

@@ -1,0 +1,50 @@
+linearizable Inventory_linearizable    -- spec.assay:7
+  for   subject: Inventory = ShardedInventory
+  model SimpleInventory
+
+delivery Events_delivery    -- spec.assay:23
+  for   subject: Events = QueueEvents
+  holds delivery("at_least_once")
+
+ordering Events_ordering    -- spec.assay:23
+  for   subject: Events = QueueEvents
+  holds ordering("per_key")
+
+cancel_safe Events_next_cancel_safe    -- spec.assay:26
+  for   subject: Events = QueueEvents
+  holds cancel_safe(Events.next)
+
+law matches_sequential    -- spec.assay:41
+  for   r: Reduce = (none)
+        xs: List<f64>
+        threads: u32 @range(1..=16)
+  tol   rel(1e-12)
+  holds r.par_sum(xs, threads) ≈ sum(xs)
+
+-- definitions
+record Event { body: string }
+type OutOfStock
+interface Events @delivery(at_least_once, send: publish, receive: next) @ordering(per_key)
+    async fn publish(key: id, e: Event) -> ()
+    async fn next() -> (id, Event) @cancel_safe
+interface Inventory @concurrency(shared, linearizable: SimpleInventory)
+    fn available(sku: id) -> i64
+    fn reserve(sku: id, qty: u32) -> Result<(), OutOfStock>
+    fn release(sku: id, qty: u32) -> ()
+component QueueEvents provides Events
+    async fn publish(key: id, e: Event) -> ()
+    async fn next() -> (id, Event) @cancel_safe
+interface Reduce
+    fn par_sum(xs: List<f64>, threads: u32 @range(1..=16)) -> f64
+component ShardedInventory provides Inventory
+    param shards: u32 @range(1..=64)
+    fn available(sku: id) -> i64
+    fn reserve(sku: id, qty: u32) -> Result<(), OutOfStock>
+    fn release(sku: id, qty: u32) -> ()
+component SimpleInventory provides Inventory @concurrency(exclusive)
+    fn available(sku: id) -> i64
+    fn reserve(sku: id, qty: u32) -> Result<(), OutOfStock>
+    fn release(sku: id, qty: u32) -> ()
+
+note: spec.assay:31: `rules` are checked against code facts (the binding), so they aren't lowered
+note: spec.assay:39: no component provides `Reduce`, so the laws over `r` have nothing to run against

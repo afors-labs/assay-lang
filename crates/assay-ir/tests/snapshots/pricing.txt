@@ -1,0 +1,133 @@
+law bounds    -- spec.assay:48
+  for   p: Pricer = Binomial | BlackScholes
+        o: OptionSpec
+        m: Market
+  fix   o.right = Right::Call
+  bound o.expiry > 0.0[year]
+  tol   rel(1e-9), abs(1e-12)
+  let   v = p.price(o, m)?
+  let   df = exp(-m.rate * o.expiry)
+  holds max(m.spot - o.strike * df, 0.0[CCY]) <=~ v && v <=~ m.spot
+
+law parity    -- spec.assay:49
+  for   p: Pricer = Binomial | BlackScholes
+        o: OptionSpec
+        m: Market
+  bound o.expiry > 0.0[year]
+  tol   rel(1e-9), abs(1e-9)
+  let   df = exp(-m.rate * o.expiry)
+  holds p.price(o with { right: Right::Call }, m)? - p.price(o with { right: Right::Put }, m)? ≈ m.spot - o.strike * df
+
+law scaling    -- spec.assay:51
+  for   p: Pricer = Binomial | BlackScholes
+        o: OptionSpec
+        m: Market
+  bound o.expiry > 0.0[year]
+  tol   rel(1e-9), abs(1e-12)
+  holds homogeneous(k ↦ p.price(o with { strike: k * o.strike }, m with { spot: k * m.spot })?, scaling o.strike, m.spot)
+
+law spot    -- spec.assay:52
+  for   p: Pricer = Binomial | BlackScholes
+        o: OptionSpec
+        m: Market
+  fix   o.right = Right::Call
+  bound o.expiry > 0.0[year]
+  tol   rel(1e-9), abs(1e-12)
+  holds increasing(x ↦ p.price(o, m with { spot: x })?, along m.spot)
+
+law butterfly    -- spec.assay:53
+  for   p: Pricer = Binomial | BlackScholes
+        o: OptionSpec
+        m: Market
+  bound o.expiry > 0.0[year]
+  tol   rel(1e-9), abs(1e-12)
+  holds convex(x ↦ p.price(o with { strike: x }, m)?, along o.strike)
+
+law zero_vol    -- spec.assay:54
+  for   p: Pricer = Binomial | BlackScholes
+        o: OptionSpec
+        m: Market
+  fix   o.right = Right::Call
+  fix   m.vol = 0.0[1/year^(1/2)]
+  bound o.expiry > 0.0[year]
+  tol   rel(1e-9), abs(1e-12)
+  let   v = p.price(o, m)?
+  let   df = exp(-m.rate * o.expiry)
+  holds v ≈ max(m.spot - o.strike * df, 0.0[CCY])
+
+law expired    -- spec.assay:58
+  for   p: Pricer = Binomial | BlackScholes | MonteCarlo
+        o: OptionSpec
+        m: Market
+  fix   o.expiry = 0.0[year]
+  holds p.price(o, m) is Err(PricingError::Expired)
+
+law delta    -- spec.assay:62
+  for   o: OptionSpec
+        m: Market
+  bound o.expiry >= 0.1[year]
+  bound m.vol >= 0.01[1/year^(1/2)]
+  tol   abs(1e-3)
+  holds BlackScholes.greeks(o, m)?.delta ≈ slope(x ↦ BlackScholes.price(o, m with { spot: x })?, at m.spot)
+
+law vega    -- spec.assay:67
+  for   o: OptionSpec
+        m: Market
+  bound o.expiry > 0.0[year]
+  tol   abs(1e-12)
+  holds increasing(x ↦ BlackScholes.price(o, m with { vol: x })?, along m.vol)
+
+example atm_call of BlackScholes.price    -- spec.assay:71
+  tol   abs(1e-4)
+  holds BlackScholes.price(OptionSpec { right: Right::Call, strike: 100.0[CCY], expiry: 1.0[year] }, Market { spot: 100.0[CCY], rate: 0.05[1/year], vol: 0.2[1/year^(1/2)] })? ≈ 10.4506[CCY]
+
+example atm_put of BlackScholes.price    -- spec.assay:72
+  tol   abs(1e-4)
+  holds BlackScholes.price(OptionSpec { right: Right::Put, strike: 100.0[CCY], expiry: 1.0[year] }, Market { spot: 100.0[CCY], rate: 0.05[1/year], vol: 0.2[1/year^(1/2)] })? ≈ 5.5735[CCY]
+
+reference matches_closed_form of Binomial.price    -- spec.assay:76
+  for   option: OptionSpec
+        market: Market
+  tol   rel(5e-3), abs(2e-3)
+  holds reference(BlackScholes.price, at: { steps: 2000 })
+
+converges first_order of Binomial.price    -- spec.assay:78
+  for   option: OptionSpec
+        market: Market
+  bound market.vol >= 0.05[1/year^(1/2)]
+  bound option.expiry >= 0.1[year]
+  holds converges(steps, order: 1, over: [50, 100, 200, 400, 800, 1600])
+
+reference within_3_stderr of MonteCarlo.price    -- spec.assay:85
+  for   option: OptionSpec
+        market: Market
+  keep  market.vol * sqrt(option.expiry) <=~ 1.0
+  tol   abs(1e-3)
+  holds reference(BlackScholes.price, at: { paths: 20000 }, stderr: 3, seeds: 32)
+
+converges half_order of MonteCarlo.price    -- spec.assay:88
+  for   option: OptionSpec
+        market: Market
+  holds converges(paths, order: 0.5, over: [1000, 4000, 16000, 64000])
+
+-- definitions
+record Greeks { delta: f64 @range(-1.0..=1.0), gamma: f64 @unit(1/CCY) @range(0.0..) }
+record Market { spot: Money = f64 @unit(CCY) @range(1.0..=1000.0), rate: Rate = f64 @unit(1/year) @range(-0.02..=0.15), vol: Vol = f64 @unit(1/year^(1/2)) @range(0.0..=1.5) }
+record OptionSpec { right: Right, strike: Money = f64 @unit(CCY) @range(1.0..=1000.0), expiry: Years = f64 @unit(year) @range(0.0..=10.0) }
+enum PricingError { Expired }
+enum Right { Call, Put }
+component Binomial provides Pricer
+    param steps: u32 @range(10..=5000)
+    fn price(option: OptionSpec, market: Market) -> Result<Price = f64 @unit(CCY) @range(0.0..), PricingError>
+    fn greeks(option: OptionSpec, market: Market) -> Result<Greeks, PricingError>
+component BlackScholes provides Pricer
+    fn price(option: OptionSpec, market: Market) -> Result<Price = f64 @unit(CCY) @range(0.0..), PricingError>
+    fn greeks(option: OptionSpec, market: Market) -> Result<Greeks, PricingError>
+component MonteCarlo provides Pricer
+    param paths: u32 @range(1000..)
+    param seed: u64
+    fn price(option: OptionSpec, market: Market) -> Result<Price = f64 @unit(CCY) @range(0.0..), PricingError>
+    fn greeks(option: OptionSpec, market: Market) -> Result<Greeks, PricingError>
+interface Pricer
+    fn price(option: OptionSpec, market: Market) -> Result<Price = f64 @unit(CCY) @range(0.0..), PricingError>
+    fn greeks(option: OptionSpec, market: Market) -> Result<Greeks, PricingError>

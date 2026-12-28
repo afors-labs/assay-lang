@@ -1,0 +1,3 @@
+// Assay is free form and has no `;`: nothing separates clauses or members.
+package t
+component Shop { provides Checkout; uses Payments }

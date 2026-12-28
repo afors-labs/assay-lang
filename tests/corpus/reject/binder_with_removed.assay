@@ -1,0 +1,4 @@
+package t
+laws for o: O with { x: 1 } {
+    e: true
+}

@@ -1,0 +1,4 @@
+package t
+frame F {
+    grain per x
+}

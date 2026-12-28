@@ -1,0 +1,10 @@
+package examples::pricing::options
+
+// The Rust implementation in pricing/rust (spec/bindings/rust.md). The root is relative to the
+// project (examples/assay.toml). Names left out are at the crate root under the spec's name.
+bind examples::pricing::options = rust("pricing/rust") {
+    Pricer = trait("pricing::Pricer")
+    BlackScholes = type("pricing::BlackScholes")
+    Binomial = type("pricing::Binomial")
+    MonteCarlo = type("pricing::MonteCarlo")
+}

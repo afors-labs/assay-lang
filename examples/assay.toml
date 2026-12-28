@@ -1,0 +1,3 @@
+# The example specs, one project (packages `examples::…`).
+name = "examples"
+edition = "0.1"

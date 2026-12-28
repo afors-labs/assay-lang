@@ -1,0 +1,303 @@
+# Rust binding
+
+How a spec's names map to Rust, and what `assay emit rust` writes. The reference (§13) leaves
+entry kinds and options to each language's binding document; this is Rust's.
+
+## The `bind` block
+
+```
+bind examples::pricing::options = rust("pricing/rust") {
+    Pricer = trait("pricing::Pricer")
+    BlackScholes = type("crate::models::Bs")
+}
+```
+
+- **The root** is the crate's folder, relative to the project (the folder of `assay.toml`), or
+  to the bind file's folder for a file outside every project. `assay test` runs there unless
+  `--crate-dir` says otherwise. When that is a different package, such as the driver crate for
+  another language's implementation, the block doesn't apply to it.
+- **Entries** give the path of an item the code names or places differently. A path starts
+  with the crate's name or `crate::`. The tests import it under the spec's name
+  (`use pricing::models::Bs as BlackScholes;`), so the rest of the mapping below applies
+  unchanged. Names with no entry are at the crate root under the spec's name.
+
+| Kind | Names | Example |
+|---|---|---|
+| `trait` | an `interface` or `external` | `Pricer = trait("pricing::Pricer")` |
+| `type` | a `record`, `enum`, `component` or `type` | `BlackScholes = type("pricing::models::Bs")` |
+| `function` | a sketch's `fn` | `categorise = function("categorise::core::categorise")` |
+| `module` | a `component` or `subsystem` (for code facts) | `checkout = module("shop::checkout")` |
+| `file` | a `surface` | `graphql_schema = file("schema.graphql")` |
+
+Operations, fields and variants keep the spec's names.
+
+## Conformance
+
+`assay conform FILE…` compares the spec with the crate its `bind` block names (or
+`--crate-dir DIR`). It writes a small crate under `target/assay/conform` that depends on
+yours, with one *probe* per thing to check, and runs `cargo check` on it, so nothing it finds
+can break your own build. Each probe uses the code exactly as the emitted tests do:
+
+| Probe | Planned (`C001`) when | Differs (`C004`) when |
+|---|---|---|
+| an item exists | rustc can't find it | |
+| a record's field, read as `&x.f` | there is no such field | it has another type, or is private |
+| a record built from its fields, `R { f, … }` | | the struct has fields the spec doesn't declare |
+| an enum's variant, built | there is no such variant | its values have other types |
+| an enum matched on every variant | | (the code has more variants: `C005`, a note) |
+| an interface's operation, called as the tests call it (`s.op(&a, 1.0)`) | the trait has no such method | it takes or returns something else |
+| an external, implemented by a fake with the stubs' signatures | the trait has no such method | it requires methods the spec doesn't declare |
+| a component, built as the tests build it, and its `provides` | it doesn't implement the interface yet | it has other fields, or no `new`/`Default` where one is needed |
+| a record or enum is `Clone + Debug` | | it isn't |
+
+rustc stops at names it can't resolve before it checks types, so `assay conform` runs in passes:
+each leaves out what the last found missing, and every probe that mentions it. The stubs
+(`--stubs`) conform by construction; a test checks that for every example.
+
+`assay test` compares first. A check that needs something planned is emitted as an ignored test
+and reported **planned**, with what it waits for; the others run. If anything differs, it stops
+before running and prints the findings instead of compile errors in generated code.
+
+## Code facts
+
+`rules` and `effects` are checked statically, against facts read from the crate (reference
+§5.1, §9): `assay rules FILE…`, and `assay test` with the other checks. rust-analyzer's SCIP
+index (`rust-analyzer scip`, kept in `target/assay/facts` until a source file changes) says
+what every name in the code refers to, across crates; a syntax pass adds what the index
+doesn't record. Only the crate's own source is read: not `tests/`, `benches/`, `examples/`, or
+`#[cfg(test)]` and `#[test]` code. `assay rules --facts` prints what was read, as JSON.
+
+| Fact | From |
+|---|---|
+| a function, and the type and trait of its `impl` | the index's definitions |
+| a call or reference to the crate's own code | the index's references |
+| an effect | a call into another crate that has one (below) |
+| `await` | each `.await`, also inside macros such as `select!` |
+| a **lock** scope | a call the index resolves to `Mutex` or `RwLock` (`std`, `tokio`, `parking_lot`, …) `lock`, `read`, `write` and the like. A guard bound by `let` is held to `drop(guard)` or the end of its block; any other guard is a temporary, held to the end of the statement (all of a `match` or `if let`) |
+| a **db.transaction** scope | a closure passed to a client's `transaction(…)`; or a transaction bound by `let` (`pool.begin()`), until its `commit()`, `rollback()` or the end of the block |
+| an **executor** scope | an `async fn` body, `async` block or async closure, less any closure handed to `spawn_blocking`, `block_in_place` or a thread |
+
+Calls into other crates have these effects; `std` is matched by its public module and the
+function's name, since its own modules move between releases:
+
+| Effect | Calls |
+|---|---|
+| `blocks` | `std::thread::sleep`, `join`, `recv` and `wait` in `std::sync`, `std::fs`, `std::net`, `block_on`, `reqwest::blocking`, `ureq`, the synchronous database clients |
+| `net` | `std::net`, `tokio::net`, `reqwest`, `hyper`, `tonic`, `tungstenite`, `lettre`, … |
+| `fs.read`, `fs.write` | `std::fs`, `tokio::fs` (writes: `write`, `create`, `remove_*`, `rename`, `copy`, …) |
+| `db` | `sqlx`, `diesel`, `postgres`, `tokio-postgres`, `rusqlite`, `sea-orm`, `mongodb`, `redis`, `sled`: any access, for any `db.…` the spec lists (which table isn't known yet) |
+| `http.serve` | `axum::serve`, `actix_web`'s and `warp`'s servers, `hyper::server`, `rocket` |
+| `clock` | `now` and `elapsed` in `std::time`, `tokio::time`, `chrono`'s `now` |
+| `random` | entropy only: `thread_rng`, `OsRng`, `from_entropy`, `getrandom`, `Uuid::new_v4` (a seeded generator is pure) |
+| `env`, `process` | `std::env`, `dotenvy`; `std::process` and `tokio::process` |
+
+A function's effects include those of what it calls, when the call is static: a function, an
+inherent method, or a trait method on a known type. A call through `dyn Trait` or a generic
+bound isn't followed: what it does is the interface's business, checked at each
+implementation against the interface's own `effects`.
+
+The spec's names reach the code through `bind` as the tests do: a component is the type a
+`type(…)` entry names (its methods), or every function in the module a `module(…)` entry
+names; an interface is the trait a `trait(…)` entry names, and its implementations; a name
+with no entry is the type or trait of that name.
+
+**Coverage** (`assay coverage FILE…`, reference §13) reads the same facts. A record, enum,
+opaque `type` or component covers its type and the type's methods; an interface, its trait,
+the trait's declarations and every implementation's methods (credited to the implementing type
+when the spec names it too); a store's `frame orders`, the row type `OrdersRow`; a sketch's
+`fn f`, the free function `f` (or what a `function(…)` entry names); a component or subsystem
+bound to a module, everything in the module. A refinement such as `type Money = decimal
+@unit(GBP)` is its base type, so has no code of its own. Reached code is found by following
+references from covered functions, and a type reached brings its methods. A type the spec
+doesn't name that implements an interface it does is reported with a hint: a component for it
+would bring it under the tests. `--all` lists every type, trait and function with its status;
+`--format json` gives the same as data.
+
+## Type mapping
+
+Every name is the spec's own, found at the root of the crate under test (`use <crate>::*`).
+
+| Spec | Rust |
+|---|---|
+| `record R { f: T, … }` | `pub struct R { pub f: T, … }`, deriving `Clone` and `Debug` |
+| `enum E { A, B(T), C { f: T } }` | `pub enum E { A, B(T), C { f: T } }`, deriving `Clone` and `Debug` |
+| `interface I { fn op(a: A) -> Result<R, E> }` | `pub trait I { fn op(&self, a: &A) -> Result<R, E>; }` |
+| `component C { provides I  param p: T }` | `pub struct C { pub p: T }` (no parameters: `pub struct C {}`), deriving `Debug`, with `impl I for C` |
+| `external X { async fn op(…) }` | `pub trait X { async fn op(&self, …); }`: the tests pass a recording fake |
+| a component that `uses X` (an external) | a type parameter and a field named after it: `pub struct Shop<TPayments> { pub payments: TPayments, … }`, with `impl<TPayments: Payments> Checkout for Shop<TPayments>` |
+| a component whose `effects` write a store `db` | a field `pub db: assay_runtime::Db` |
+| a component that writes a store and provides nothing | runs in the background: `pub async fn step(&self) -> bool` does one unit of work and returns `false` when there was none |
+| `store db { frame orders { … } }` | `pub struct OrdersRow { … }` with `impl assay_runtime::Row`: the table's name, its key (the `@key` column, or `id`), its `@unique` columns, and each column as text |
+| a sketch's `fn f(a: A) -> R` | `pub fn f(a: &A) -> R` at the crate root |
+| `f64`, `i32`, `i64`, `u32`, `u64`, `bool` | the same |
+| `string`, `id` | `String` |
+| `bytes` | `Vec<u8>` (passed as `&[u8]`) |
+| `decimal` | `assay_runtime::Dec` (exact; `+`, `-`, `*`, `sum`) |
+| `date` | `assay_runtime::Date` (a day count; `Date::parse("2026-10-03")`) |
+| `List<T>`, `Set<T>`, `Map<K, V>` | `Vec<T>`, `BTreeSet<T>`, `BTreeMap<K, V>` |
+| `Option<T>`, `Result<T, E>`, `(A, B)` | the same |
+
+- **Arguments:** numbers and `bool` are passed by value, everything else by reference (a list
+  as a slice, `&[T]`, and text as `&str`, in the stubs; the tests pass `&Vec<T>` and
+  `&String`, which coerce).
+- **Fallibility:** a fallible operation returns `Result`. Its `Err` fails a case where its result
+  is used (reference §7.3).
+- **Units** are erased: `f64 @unit(CCY)` is `f64`.
+- **Async:** an `async fn` is an `async fn` in the trait (static dispatch; the stubs allow
+  `async_fn_in_trait`).
+- **Not mapped yet:** `timestamp`, `duration`, and externals whose operations aren't
+  async.
+  `decimal` and `date` use the runtime's own types for now, so a spec with them needs
+  `assay-runtime` as a dependency, not only a dev-dependency. Options to map them to
+  `rust_decimal` or `chrono` belong in the `bind` block.
+
+`assay emit rust FILE --crate NAME --stubs` writes these items with `todo!()` bodies, as a
+starting point for an implementation.
+
+## Emitted tests
+
+`assay emit rust FILE --crate NAME --out tests/assay.rs` writes one `#[test]` per check. Each
+test runs on `assay-runtime` (a dev-dependency), in gate mode by default.
+
+- **Binders:**
+  - A generated input draws from its type's generator, narrowed by the entry's `where`
+    comparisons with a constant and fixed by its `given`.
+  - `given f is Ids(ids)` draws only that variant, generating what's inside, and binds the
+    pattern's names with `let Filter::Ids(ids) = f.clone() else { unreachable!(…) };` before
+    the property. Variants with named fields aren't supported yet.
+  - An interface binder draws one of the components that provide it (less `except`), with
+    their parameters drawn from their ranges.
+- **Bodies:**
+  - Each conjunct is checked on its own, so a failure names the comparison and both sides.
+  - Comparisons of `f64` values use the entry's tolerance.
+  - The relational forms call the runtime (`rel::increasing`, `rel::homogeneous`, `rel::slope`, …).
+- **Formula checks:**
+  - `reference` builds the subject with the parameters in `at:`.
+  - `stderr:`/`seeds:` set the subject's `seed` parameter.
+  - `converges` compares against the formula's own `reference`.
+- **Stateful checks** (below) run in an `assay_runtime::World`.
+- **Concurrency and delivery checks** (below) run on a controlled scheduler where there is one.
+- **What can't run yet:** budgets, data binders (`x in C`), a stateful law over an
+  interface several components provide, delivery through an external (`to:`), and
+  `@cancel_safe` on an operation other than a delivery's receive are emitted as `#[ignore = "unchecked: …"]` tests that
+  give the reason, so they show as unchecked instead of disappearing.
+
+### Stateful checks
+
+A law `under faults(…)`/`crash`, a law that reads the store, recorded calls or calls an async
+operation, and every invariant run in a **world** (reference §8.6), built fresh for each case:
+
+- **The store** is in memory: one table per frame, with keys, `@unique` columns and the
+  transitions of every `machine`. A transaction (`db.begin()`) reads a snapshot taken at its
+  first read; `commit` applies all its writes or none, and fails with
+  `StoreError::Conflict` if a row it writes changed since it read (as Postgres'
+  `REPEATABLE READ` does), or `StoreError::Duplicate` for a key or `@unique` value taken.
+- **Externals** are recording fakes, emitted with the tests. Each call is recorded with its
+  arguments and `ok`. The response is the `given` one, or a generated `Ok`; under
+  `faults(X)` one call in four instead returns a generated declared `Err`, or times out: it
+  takes effect, and its caller never hears back.
+- **The scheduler** runs `concurrently(…)`'s actions one step at a time, choosing at every
+  await point (a read, a commit, a call to an external) which goes next.
+- **Crash points:** under `crash`, one case in four stops after one effectful operation (a
+  commit or a call), drops everything not committed, restarts, and runs the background
+  components until they're idle.
+- **The starting state** is generated: keyed tables draw a row for most ids of the pool, so
+  the ids a case draws usually exist; a machine's column starts in one of its initial states;
+  columns are bounded by the invariants' simple comparisons. It is drawn again, up to 16
+  times, until every invariant and the law's `where` hold.
+
+A law's test checks every invariant after every effectful step, runs the body (an action
+cut short by a crash or a timeout makes the case inconclusive, unless it is the left of
+`then`), then lets the background components finish and checks the `eventually` invariants.
+An invariant's own test is a random walk: up to three steps of one or two concurrent calls to
+the operations of the components that write the store, with only that invariant checked.
+
+Every schedule, response, fault and crash point is a choice of the case, so a failure shrinks
+and replays like any other, and the report lists the steps it took:
+
+```
+idempotent: violated (58 cases, 5 edge cases)
+  invariant `charged` broken after commit ~orders[order:a] +outbox[order:a:paid]: …
+    key = "a"
+    db.stock = [StockRow { sku: "id0", available: 1 }]
+    steps = commit +orders[order:a] ~stock[id0]; Payments.charge PaymentsCharge { …, ok: true }, timed out; …
+```
+
+[examples/shop/rust](../../examples/shop/rust) is a worked example.
+
+### Concurrency and delivery checks
+
+A component that provides an interface with `@concurrency` or `@delivery` holds state beyond
+its parameters (locks, a queue). It derives `Debug` and `Default` instead of `Clone`, and the
+tests build it with `C::default()`, then set its parameters, so its private fields are its own.
+If it also uses externals or writes a store, the stubs give it a constructor instead,
+`pub fn new(params…, externals…, stores…) -> Self`, which sets its own fields too, and the
+tests build it with that.
+
+- **`linearizable: M`** (reference §5.4): up to four generated calls run one at a time, then
+  two or three threads of one to three calls each run on one component at once. The results
+  must match some one-at-a-time order on a fresh `M::default()`. The component must be
+  `Send + Sync`, and the operations synchronous. Each case tries four schedules, each on a
+  fresh component.
+  - With the runtime's `shuttle` feature, the threads are [shuttle](https://docs.rs/shuttle)'s
+    and every switch between them is a choice of the case, so a failure shrinks and replays.
+    Switches inside an operation are explored only where it uses `shuttle::sync`'s locks, so
+    an implementation switches its `Mutex` under a feature of its own:
+    ```toml
+    [features]
+    shuttle = ["dep:shuttle", "assay-runtime/shuttle"]
+    ```
+    ```rust
+    #[cfg(feature = "shuttle")]
+    use shuttle::sync::Mutex;
+    #[cfg(not(feature = "shuttle"))]
+    use std::sync::Mutex;
+    ```
+  - Without it, the threads are the operating system's. The verdict records
+    `"threads": "real"`, and a failure can't be replayed.
+- **`@delivery`, `@ordering` and `@cancel_safe`** run in a world. One to three senders call
+  `send:` with one to four generated messages each, at once. The scheduler chooses who goes
+  next at every await point. Messages arrive one of two ways:
+  - `receive:`: one receiver calls it alongside the sends. Once every send has returned,
+    receiving stops when a receive has waited 16 polls for nothing;
+  - `to: X.op`: the component calls `X.op` on its recording fake, under `faults(X)`, so one
+    call in four fails with a declared `Err` or times out. A call answered `Ok` is an arrival.
+
+  Then:
+  - delivery compares what was sent with what arrived, as the mode says;
+  - ordering compares first arrivals for every pair of sends where one returned before the
+    other started;
+  - cancel safety drops one call in three after one or two polls (the receive, or the send if
+    `@cancel_safe` is on the send), then checks delivery. A dropped send's message may arrive
+    or not, but whole.
+
+  A receive that waits must yield to the scheduler rather than block the thread.
+  [examples/concurrency/rust](../../examples/concurrency/rust) is a worked example.
+
+`assay test FILE --crate-dir DIR` does both steps: it writes `DIR/tests/assay.rs`, runs it with
+cargo and reports each check as holds, violated, vacuous or unchecked, with the runtime's
+report for each failure. It exits 1 if any check is violated or vacuous. Each check writes its
+verdict record, as JSON, to a directory for the run under `DIR/target/assay`, as
+`<package>/<entry>.<binding>.json`, and the report is read from those. `--seed N` explores with run seed N; `--cases N` changes the case count.
+
+`measure(cmd)` in a sketch runs the command with `sh -c` from the crate's directory and reads
+one number from the last line of its output.
+
+A failing test prints the shrunk counterexample, the seed and an `ASSAY_REPLAY=…` value that
+replays it. `ASSAY_SEED=n` explores with another run seed, and `ASSAY_CASES=n` changes the case
+count.
+
+**The regression corpus** is `assay.regressions` beside the crate's `Cargo.toml`
+(`ASSAY_CORPUS` names another file, or none if empty). Commit it. It has one JSON object per
+line: package, entry, binding, generator version, choices, the run seed that found it, and the
+failure's first line. An explore run appends each counterexample it finds, unless that line is
+already there. Every run, gate or explore, replays an entry's lines before its generated cases.
+A line recorded by another generator version is skipped, and the count of skipped lines is
+reported.
+
+For code in another language, `--driver CMD` writes these items as proxies that send each call
+to a process running it ([the driver protocol](driver.md)).
+
+[examples/pricing/rust](../../examples/pricing/rust) is a worked example: an implementation of
+the pricing spec with its emitted tests. [examples/shop/rust](../../examples/shop/rust) is one
+with a store, externals and a background component.

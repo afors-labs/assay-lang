@@ -1,0 +1,4 @@
+package t
+formula X.f {
+    example f(1) == 1
+}

@@ -1,0 +1,4 @@
+package t
+machine M on db.t.s {
+    A -> B
+}

@@ -1,0 +1,2 @@
+package t
+law x for a: A { a > 0 }

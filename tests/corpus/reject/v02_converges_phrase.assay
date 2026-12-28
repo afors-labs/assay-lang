@@ -1,0 +1,4 @@
+package t
+formula X.f {
+    c: converges order 1 in n over [1, 2]
+}

@@ -1,0 +1,33 @@
+law conserves    -- spec.assay:28
+  for   txns: List<Txn>
+  holds sum(values(sketch.monthly_totals(txns))) == sum(txns[].amount)
+
+law order_free    -- spec.assay:29
+  for   txns: List<Txn>
+  holds sketch.monthly_totals(reverse(txns)) == sketch.monthly_totals(txns)
+
+example keyword_accuracy    -- spec.assay:14
+  holds measure("python scripts/accuracy.py fixtures/sample.csv") >= 0.80
+
+example tesco    -- spec.assay:22
+  let   day = date("2026-10-03")
+  holds sketch.categorise(Txn { date: day, description: "TESCO STORES 3297", amount: -23.10[GBP] }) == Category::Groceries
+
+example tfl    -- spec.assay:23
+  let   day = date("2026-10-03")
+  holds sketch.categorise(Txn { date: day, description: "TFL TRAVEL CH", amount: -2.80[GBP] }) == Category::Transport
+
+example amazon    -- spec.assay:24
+  let   day = date("2026-10-03")
+  holds sketch.categorise(Txn { date: day, description: "AMAZON MKTPLACE", amount: -14.99[GBP] }) == Category::Shopping
+
+example salary    -- spec.assay:25
+  let   day = date("2026-10-03")
+  holds sketch.categorise(Txn { date: day, description: "SALARY ACME LTD", amount: 2500.00[GBP] }) == Category::Income
+
+-- definitions
+enum Category { Groceries, Transport, Shopping, Income, Bills, Uncategorised }
+record Txn { date: date, description: string, amount: decimal @unit(GBP) }
+sketch sketch
+    fn categorise(txn: Txn) -> Category
+    fn monthly_totals(txns: List<Txn>) -> Map<string, decimal @unit(GBP)>

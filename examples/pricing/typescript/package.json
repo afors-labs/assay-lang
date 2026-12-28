@@ -1,0 +1,16 @@
+{
+  "name": "pricing-typescript",
+  "version": "0.1.0",
+  "description": "examples/pricing/options.assay in TypeScript, checked over the driver protocol",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p ."
+  },
+  "dependencies": {
+    "assay-driver": "file:../../../drivers/typescript"
+  },
+  "devDependencies": {
+    "@types/node": "^18.19.0",
+    "typescript": "^5.4.0"
+  }
+}

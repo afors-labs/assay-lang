@@ -1,0 +1,15 @@
+[package]
+name = "assay-ide"
+description = "Editor features for Assay: hover, completion, go-to-definition, and document symbols"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+assay-check = { path = "../assay-check" }
+assay-ir = { path = "../assay-ir" }
+assay-syntax = { path = "../assay-syntax" }
+
+[dev-dependencies]
+assay-graph = { path = "../assay-graph" }

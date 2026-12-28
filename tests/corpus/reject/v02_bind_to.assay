@@ -1,0 +1,2 @@
+package t
+bind p to rust "x" {}

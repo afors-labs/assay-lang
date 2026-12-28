@@ -1,0 +1,6 @@
+// `attr` was removed: an attribute goes after the name of what it describes.
+package t
+view Shipping {
+    attr requires(MANAGE_SHIPPING)
+    uses ShippingApi
+}

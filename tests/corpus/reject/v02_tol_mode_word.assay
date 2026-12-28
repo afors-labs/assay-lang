@@ -1,0 +1,4 @@
+package t
+laws for a: A {
+    e: a == 1  tol 1e-9 rel
+}

@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+# Example implementations are standalone crates that depend on the runtime by path.
+exclude = ["examples"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+
+# The runtime's own tests run real pricers through hundreds of cases and shrink steps.
+[profile.dev.package.assay-runtime]
+opt-level = 3

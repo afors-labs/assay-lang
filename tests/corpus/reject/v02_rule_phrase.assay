@@ -1,0 +1,4 @@
+package t
+rules {
+    r: layers A > B
+}

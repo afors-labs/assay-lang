@@ -1,0 +1,4 @@
+package t
+laws for a: A {
+    positive given a.k = 1: a.v > 0
+}

@@ -1,0 +1,12 @@
+[package]
+name = "assay-facts"
+description = "Facts read from code by a binding, and the `rules` and `effects` checked against them"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+assay-check = { path = "../assay-check" }
+assay-syntax = { path = "../assay-syntax" }
+serde = { version = "1", features = ["derive"] }

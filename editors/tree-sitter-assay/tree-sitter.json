@@ -1,0 +1,16 @@
+{
+  "grammars": [
+    {
+      "name": "assay",
+      "camelcase": "Assay",
+      "scope": "source.assay",
+      "path": ".",
+      "file-types": ["assay"],
+      "highlights": "queries/highlights.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.0.1",
+    "description": "Assay grammar for tree-sitter"
+  }
+}

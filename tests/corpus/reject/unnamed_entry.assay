@@ -1,0 +1,4 @@
+package t
+laws for a: A {
+    a.x > 0
+}

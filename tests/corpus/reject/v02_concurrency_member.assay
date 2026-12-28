@@ -1,0 +1,4 @@
+package t
+interface I {
+    concurrency shared
+}

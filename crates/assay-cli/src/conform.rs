@@ -1,0 +1,312 @@
+//! `assay conform`: compare the spec with the Rust code its binding names (reference §5.2).
+//! The probes come from `assay_bind_rust::conform`; this compiles them against the crate in a
+//! crate of their own under `target/assay/conform`, so a planned item never breaks the
+//! crate's own build, and reports what rustc said against the spec.
+
+use super::*;
+use assay_bind_rust::conform::{classify, shim, shim_without, CompileError, Finding, Status};
+use assay_check::{Analysis, FileId};
+use assay_syntax::ast::{ItemKind, Member, Stmt};
+
+/// Where an item, or one of its members, is declared.
+pub struct SpecLoc {
+    item: String,
+    member: Option<String>,
+    path: PathBuf,
+    line: usize,
+    col: usize,
+    source: String,
+}
+
+/// Every named item of `files`, and its fields, variants, operations, parameters and provided
+/// interfaces; a sketch's functions as items of the package.
+pub fn spec_locations(an: &Analysis, files: &[FileId]) -> Vec<SpecLoc> {
+    let mut out = Vec::new();
+    for &f in files {
+        let fd = an.file(f);
+        let q = |n: &str| if fd.package.is_empty() { n.to_string() } else { format!("{}::{n}", fd.package) };
+        let mut at = |item: String, member: Option<String>, start: u32| {
+            let (line, col) = fd.human(start as usize);
+            out.push(SpecLoc {
+                item,
+                member,
+                path: fd.path.clone(),
+                line,
+                col,
+                source: fd.line_text(line - 1).to_string(),
+            });
+        };
+        for item in &fd.parse.file.items {
+            if let ItemKind::Sketch { stmts, .. } = &item.kind {
+                for s in stmts {
+                    if let Stmt::Fn(sig) = s {
+                        at(q(&sig.name.text), None, sig.name.span.start);
+                    }
+                }
+                continue;
+            }
+            let Some(name) = item.kind.name() else { continue };
+            let iq = q(&name.text);
+            at(iq.clone(), None, name.span.start);
+            match &item.kind {
+                ItemKind::Record { fields, .. } => {
+                    for fl in fields {
+                        at(iq.clone(), Some(fl.name.text.clone()), fl.name.span.start);
+                    }
+                }
+                ItemKind::Enum { variants, .. } => {
+                    for v in variants {
+                        at(iq.clone(), Some(v.name.text.clone()), v.name.span.start);
+                    }
+                }
+                ItemKind::Iface { members, .. } => {
+                    for m in members {
+                        match m {
+                            Member::Fn(sig) => at(iq.clone(), Some(sig.name.text.clone()), sig.name.span.start),
+                            Member::Param { name, .. } => at(iq.clone(), Some(name.text.clone()), name.span.start),
+                            Member::Provides(ps) => {
+                                for p in ps {
+                                    at(iq.clone(), Some(p.last().text.clone()), p.span.start);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+pub fn conform(args: &[String]) -> ExitCode {
+    let (mut dir, mut paths) = (None, Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--crate-dir" => dir = it.next().cloned(),
+            s if s.starts_with("--") => {
+                eprintln!("unknown option {s}\n{USAGE}");
+                return ExitCode::from(2);
+            }
+            _ => paths.push(a.clone()),
+        }
+    }
+    let modules = match lowered_with(&paths, "conform", true, dir.as_deref().map(Path::new)) {
+        Ok(m) => m,
+        Err(code) => return code,
+    };
+    let Some(dir) = dir.map(PathBuf::from).or_else(|| modules.iter().find_map(|l| l.crate_dir.clone())) else {
+        eprintln!("assay conform needs --crate-dir DIR, or a `bind … = rust(\"DIR\")` block");
+        return ExitCode::from(2);
+    };
+    let dir = dir.canonicalize().unwrap_or(dir);
+    let Some(package) = crate_name(&dir) else {
+        eprintln!("{}: no Cargo.toml with a [package] name", dir.display());
+        return ExitCode::from(2);
+    };
+    let mut failed = false;
+    for l in &modules {
+        let (items, findings) = match compare(l, &dir, &package) {
+            Ok(r) => r,
+            Err(why) => {
+                eprintln!("{why}");
+                return ExitCode::from(2);
+            }
+        };
+        failed |= report(l, &items, &findings);
+    }
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Compares one project's items with the crate in `dir` (Cargo package `package`): the items
+/// compared, by qualified name, and what was found.
+pub fn compare(l: &Lowered, dir: &Path, package: &str) -> Result<(Vec<String>, Vec<Finding>), String> {
+    let opts = l.rust_options(&package.replace('-', "_"));
+    let first = shim(&l.module, &opts);
+    let mut items: Vec<String> = first.probes.iter().map(|p| p.item.clone()).collect();
+    items.sort();
+    items.dedup();
+    // rustc stops at names it can't resolve, before types: each pass leaves out what the last
+    // found missing, until a pass finds nothing new missing.
+    let mut skip: Vec<String> = Vec::new();
+    let mut findings: Vec<Finding> = Vec::new();
+    for _ in 0..4 {
+        let s = shim_without(&l.module, &opts, &skip);
+        let found = classify(&s, &compile(dir, package, &s.code)?);
+        let missing: Vec<String> = found
+            .iter()
+            .filter(|f| f.member.is_none() && f.status == Status::Planned)
+            .map(|f| f.item.clone())
+            .collect();
+        if missing.is_empty() {
+            findings.extend(found);
+            break;
+        }
+        findings.extend(found.into_iter().filter(|f| f.member.is_none() && f.status == Status::Planned));
+        skip.extend(missing);
+    }
+    Ok((items, findings))
+}
+
+/// What `findings` say the code lacks, as the emitter takes it.
+pub fn planned(findings: &[Finding]) -> Vec<(String, Option<String>)> {
+    findings
+        .iter()
+        .filter(|f| f.status == Status::Planned)
+        .map(|f| (assay_ir::short(&f.item).to_string(), f.member.clone()))
+        .collect()
+}
+
+/// Writes the shim crate beside the crate's build output, checks it, and returns the errors
+/// in the shim. An error in the crate itself stops here: it has to build first.
+fn compile(dir: &Path, package: &str, code: &str) -> Result<Vec<CompileError>, String> {
+    let shim_dir = dir.join("target/assay/conform");
+    std::fs::create_dir_all(shim_dir.join("src")).map_err(|e| format!("{}: {e}", shim_dir.display()))?;
+    let mut deps = toml::map::Map::new();
+    let mut me = toml::map::Map::new();
+    me.insert("path".into(), dir.display().to_string().into());
+    deps.insert(package.into(), toml::Value::Table(me));
+    // The runtime, as the crate depends on it (its types appear in signatures).
+    if let Some(rt) = runtime_dep(dir) {
+        deps.insert("assay-runtime".into(), rt);
+    }
+    let manifest = toml::toml! {
+        [package]
+        name = "assay-conform"
+        version = "0.0.0"
+        edition = "2021"
+        publish = false
+
+        [workspace]
+    };
+    let mut manifest = toml::Value::Table(manifest);
+    manifest.as_table_mut().expect("a table").insert("dependencies".into(), toml::Value::Table(deps));
+    let write = |p: PathBuf, t: &str| std::fs::write(&p, t).map_err(|e| format!("{}: {e}", p.display()));
+    write(shim_dir.join("Cargo.toml"), &toml::to_string(&manifest).expect("toml"))?;
+    write(shim_dir.join("src/lib.rs"), code)?;
+    if let Ok(lock) = std::fs::read_to_string(dir.join("Cargo.lock")) {
+        write(shim_dir.join("Cargo.lock"), &lock)?;
+    }
+    let mut cmd = std::process::Command::new("cargo");
+    cmd.args(["check", "--message-format=json", "--manifest-path"]).arg(shim_dir.join("Cargo.toml"));
+    if std::env::var_os("CARGO_TARGET_DIR").is_none() {
+        cmd.env("CARGO_TARGET_DIR", dir.join("target"));
+    }
+    let out = cmd.output().map_err(|e| format!("cargo: {e}"))?;
+    let mut errors = Vec::new();
+    let mut theirs = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if v["reason"] != "compiler-message" || v["message"]["level"] != "error" {
+            continue;
+        }
+        let m = &v["message"];
+        if v["target"]["name"] != "assay_conform" {
+            theirs.push(m["rendered"].as_str().unwrap_or("").to_string());
+            continue;
+        }
+        let Some(span) = m["spans"].as_array().and_then(|s| s.iter().find(|s| s["is_primary"] == true)) else {
+            continue;
+        };
+        errors.push(CompileError {
+            code: m["code"]["code"].as_str().map(str::to_string),
+            message: m["message"].as_str().unwrap_or("").to_string(),
+            line: span["line_start"].as_u64().unwrap_or(0) as usize,
+            label: span["label"].as_str().map(str::to_string),
+            notes: m["spans"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|s| s["is_primary"] != true)
+                .filter_map(|s| s["label"].as_str().map(str::to_string))
+                .collect(),
+        });
+    }
+    if !theirs.is_empty() {
+        return Err(format!(
+            "{}: the crate doesn't build, so it can't be compared with the spec:\n\n{}",
+            dir.display(),
+            theirs.join("\n")
+        ));
+    }
+    if !out.status.success() && errors.is_empty() {
+        return Err(format!("cargo check failed:\n{}", String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(errors)
+}
+
+/// The crate's `assay-runtime` dependency, with a relative path made absolute.
+fn runtime_dep(dir: &Path) -> Option<toml::Value> {
+    let text = std::fs::read_to_string(dir.join("Cargo.toml")).ok()?;
+    let v: toml::Value = toml::from_str(&text).ok()?;
+    let mut rt = ["dependencies", "dev-dependencies"].iter().find_map(|t| v.get(t)?.get("assay-runtime").cloned())?;
+    if let Some(t) = rt.as_table_mut() {
+        if let Some(p) = t.get("path").and_then(|p| p.as_str()) {
+            let abs = dir.join(p);
+            let abs = abs.canonicalize().unwrap_or(abs);
+            t.insert("path".into(), abs.display().to_string().into());
+        }
+        // A dev-dependency's features and optional flags stay as they are.
+        t.remove("optional");
+    }
+    Some(rt)
+}
+
+/// Prints the findings against the spec and a summary; true if any should fail the run.
+pub fn report(l: &Lowered, items: &[String], findings: &[Finding]) -> bool {
+    let loc = |f: &Finding| {
+        let member = f.member.as_deref().map(|m| assay_ir::short(m).to_string());
+        l.locs
+            .iter()
+            .find(|x| x.item == f.item && x.member == member)
+            .or_else(|| l.locs.iter().find(|x| x.item == f.item && x.member.is_none()))
+    };
+    let mut failed = false;
+    for f in findings {
+        let (sev, code) = match f.status {
+            Status::Planned => (l.unimplemented, "C001"),
+            Status::Differs => (Severity::Error, "C004"),
+            Status::More => (Severity::Info, "C005"),
+        };
+        failed |= sev == Severity::Error;
+        let name = match sev {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            _ => "info",
+        };
+        println!("{name}[{code}]: {}", f.message);
+        match loc(f) {
+            Some(x) => {
+                println!("  --> {}:{}:{}", shown(&x.path), x.line, x.col);
+                println!("   | {}\n", x.source);
+            }
+            None => println!(),
+        }
+    }
+    let whole = |st: Status| {
+        findings.iter().filter(|f| f.member.is_none() && f.status == st).map(|f| f.item.as_str()).collect::<Vec<_>>()
+    };
+    let planned = whole(Status::Planned);
+    let differ: Vec<&str> = findings.iter().filter(|f| f.status == Status::Differs).map(|f| f.item.as_str()).collect();
+    let partly: Vec<&str> = findings
+        .iter()
+        .filter(|f| f.member.is_some() && f.status == Status::Planned && !differ.contains(&f.item.as_str()))
+        .map(|f| f.item.as_str())
+        .collect();
+    let count = |xs: &[&str]| {
+        let mut v = xs.to_vec();
+        v.sort();
+        v.dedup();
+        v.len()
+    };
+    let (p, d, pp) = (count(&planned), count(&differ), count(&partly));
+    let ok = items.len() - count(&[planned.clone(), differ.clone(), partly.clone()].concat());
+    println!("{} items: {ok} conform, {p} planned, {pp} partly planned, {d} differ", items.len());
+    failed
+}

@@ -1,0 +1,19 @@
+/target
+examples/*/rust/target
+editors/vscode/node_modules
+editors/vscode/server
+*.vsix
+examples/*/python/target
+__pycache__/
+# Driver trials: build outputs of each language's subject
+examples/*/*/target
+node_modules/
+drivers/typescript/dist
+drivers/cpp/test-driver
+examples/pricing/typescript/dist
+examples/pricing/go/subject
+examples/pricing/cpp/subject
+examples/pricing/haskell/subject
+examples/pricing/haskell/build
+examples/pricing/java/out
+examples/pricing/sql/.venv

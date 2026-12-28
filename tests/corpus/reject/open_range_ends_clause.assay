@@ -1,0 +1,6 @@
+// A range with no upper bound goes in brackets: `(0..)`.
+package t
+invariants {
+    stock: s.available in 0..
+    paid: o.total > 0
+}

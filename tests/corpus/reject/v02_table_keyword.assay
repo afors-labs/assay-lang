@@ -1,0 +1,4 @@
+package t
+store db: postgres {
+    table t { a: id }
+}

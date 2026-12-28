@@ -1,0 +1,571 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Assay",
+  "scopeName": "source.assay",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#effects"
+    },
+    {
+      "include": "#rule-call"
+    },
+    {
+      "include": "#subsystem"
+    },
+    {
+      "include": "#laws-head"
+    },
+    {
+      "include": "#field-block"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#entry-name"
+    },
+    {
+      "include": "#fn-name"
+    },
+    {
+      "include": "#quantifier"
+    },
+    {
+      "include": "#let"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#attributes"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#std"
+    },
+    {
+      "include": "#code-path"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#row-field"
+    },
+    {
+      "include": "#member"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#identifier"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.documentation.assay",
+          "match": "///(?!/).*$"
+        },
+        {
+          "name": "comment.line.double-slash.assay",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.assay",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.assay",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "match": "\\b(\\d[\\d_]*(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)(\\[[^\\]\\n]*\\])",
+          "captures": {
+            "1": {
+              "name": "constant.numeric.assay"
+            },
+            "2": {
+              "name": "entity.name.type.unit.assay"
+            }
+          }
+        },
+        {
+          "name": "constant.numeric.assay",
+          "match": "\\b\\d[\\d_]*(?:\\.\\d+)?(?:[eE][-+]?\\d+)?\\b"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(interface|external|component|record|enum|type|unit|subsystem|machine|frame|surface|view)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.declaration.assay"
+            },
+            "2": {
+              "name": "entity.name.type.assay"
+            }
+          }
+        },
+        {
+          "match": "\\b(store)\\s+([A-Za-z_]\\w*)\\s*(:)\\s*([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.declaration.assay"
+            },
+            "2": {
+              "name": "entity.name.type.assay"
+            },
+            "3": {
+              "name": "punctuation.separator.assay"
+            },
+            "4": {
+              "name": "support.type.store-kind.assay"
+            }
+          }
+        },
+        {
+          "match": "\\b(package|use|bind)\\s+([A-Za-z_][\\w:]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.declaration.assay"
+            },
+            "2": {
+              "name": "entity.name.namespace.assay"
+            }
+          }
+        },
+        {
+          "match": "\\b(formula)\\s+([A-Za-z_][\\w:]*)(\\.)(\\w+)",
+          "captures": {
+            "1": {
+              "name": "storage.type.declaration.assay"
+            },
+            "2": {
+              "name": "entity.name.type.assay"
+            },
+            "4": {
+              "name": "entity.name.function.assay"
+            }
+          }
+        }
+      ]
+    },
+    "field-block": {
+      "comment": "Record and frame bodies: field names before `:` are properties, not clause entries.",
+      "begin": "\\b(record|frame)\\s+([A-Za-z_]\\w*)\\s*(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.type.declaration.assay"
+        },
+        "2": {
+          "name": "entity.name.type.assay"
+        },
+        "3": {
+          "name": "punctuation.section.block.begin.assay"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.assay"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "match": "(?<![.:@\\w])([a-z_]\\w*)\\s*(?=:(?!:))",
+          "captures": {
+            "1": {
+              "name": "variable.other.property.field.assay"
+            }
+          }
+        },
+        {
+          "include": "#attributes"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#std"
+        },
+        {
+          "include": "#code-path"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#member"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#identifier"
+        }
+      ]
+    },
+    "entry-name": {
+      "match": "^\\s*([a-z_]\\w*)\\s*(?=:(?!:))",
+      "captures": {
+        "1": {
+          "name": "variable.other.clause.assay"
+        }
+      }
+    },
+    "fn-name": {
+      "match": "\\b(fn)\\s+([A-Za-z_]\\w*)",
+      "captures": {
+        "1": {
+          "name": "storage.modifier.member.assay"
+        },
+        "2": {
+          "name": "entity.name.function.assay"
+        }
+      }
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "storage.type.declaration.assay",
+          "match": "(?<![.:@])\\b(package|use|unit|type|record|enum|interface|external|component|subsystem|store|frame|surface|view|machine|invariants|laws|formula|rules|budgets|sketch|bind|open|free)\\b"
+        },
+        {
+          "name": "storage.modifier.member.assay",
+          "match": "(?<![.:@])\\b(fn|async|provides|uses|param|effects|none)\\b"
+        },
+        {
+          "name": "keyword.control.clause.assay",
+          "match": "(?<![.:@])\\b(let|for|in|is|where|given|with|under|tol|except|because|then)\\b"
+        },
+        {
+          "name": "constant.language.boolean.assay",
+          "match": "(?<![.:@])\\b(true|false)\\b"
+        }
+      ]
+    },
+    "effects": {
+      "begin": "\\b(effects)\\b",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.modifier.member.assay"
+        }
+      },
+      "end": "(?=$|[;}])",
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "name": "storage.modifier.member.assay",
+          "match": "\\bnone\\b"
+        },
+        {
+          "name": "variable.other.constant.effect.assay",
+          "match": "\\b(net|fs\\.read|fs\\.write|http\\.serve|clock|random|env|process|storage\\.local|blocks|await|[a-z_]\\w*\\.(?:read|write))\\b"
+        },
+        {
+          "name": "variable.other.assay",
+          "match": "\\b[A-Za-z_]\\w*\\b"
+        }
+      ]
+    },
+    "attributes": {
+      "match": "(@)([A-Za-z_]\\w*)",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.annotation.assay"
+        },
+        "2": {
+          "name": "entity.other.attribute-name.assay"
+        }
+      },
+      "name": "meta.attribute.assay"
+    },
+    "std": {
+      "patterns": [
+        {
+          "name": "support.function.std.assay",
+          "match": "\\b(increasing|decreasing|convex|concave|homogeneous|slope|idempotent|reference|converges|abs|rel|ulps|concurrently|eventually|old|unchanged|now|faults|fails|count|sum|min|max|len|unique|one|set|reverse|sort|keys|values|layers|never_uses|only_via|only_effect|not_inside|every_declares|latency|measure|exp|log|sqrt|pow|sin|cos|date|timestamp|duration|exponential|linear)(?=\\s*\\()"
+        },
+        {
+          "name": "variable.other.constant.std.assay",
+          "match": "(?<![.\\w])\\b(crash|exact|p50|p95|p99|shared|exclusive|immutable|at_most_once|at_least_once|exactly_once|unordered|total|per_key)\\b(?!\\s*:)"
+        },
+        {
+          "name": "support.function.variant.assay",
+          "match": "\\b(Ok|Err|Some|None)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.assay",
+          "match": "\\b(bool|i32|i64|u32|u64|f64|decimal|string|bytes|id|date|timestamp|duration|List|Set|Map|Option|Result)\\b(?!\\s*\\()"
+        },
+        {
+          "name": "entity.name.type.assay",
+          "match": "\\b[A-Z]\\w*\\b"
+        }
+      ]
+    },
+    "row-field": {
+      "match": "(?<![\\w)\\]}])(\\.)([a-z_]\\w*)",
+      "captures": {
+        "2": {
+          "name": "variable.other.property.row.assay"
+        }
+      }
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.expression.implies.assay",
+          "match": "=>"
+        },
+        {
+          "name": "keyword.operator.arrow.assay",
+          "match": "->"
+        },
+        {
+          "name": "keyword.operator.expression.comparison.assay",
+          "match": "==|!=|<=|>=|<|>"
+        },
+        {
+          "name": "keyword.operator.expression.logical.assay",
+          "match": "&&|\\|\\||!"
+        },
+        {
+          "name": "keyword.operator.range.assay",
+          "match": "\\.\\.=?"
+        },
+        {
+          "name": "keyword.operator.arithmetic.assay",
+          "match": "[-+*/%^]"
+        },
+        {
+          "name": "punctuation.separator.path.assay",
+          "match": "::"
+        }
+      ]
+    },
+    "subsystem": {
+      "comment": "Subsystem members name code units (components, or modules such as Django apps).",
+      "begin": "\\b(subsystem)\\s+([A-Za-z_]\\w*)\\s*(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.type.declaration.assay"
+        },
+        "2": {
+          "name": "entity.name.type.assay"
+        },
+        "3": {
+          "name": "punctuation.section.block.begin.assay"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.assay"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "match": "[A-Za-z_]\\w*",
+          "name": "entity.name.namespace.code-unit.assay"
+        },
+        {
+          "match": ",",
+          "name": "punctuation.separator.assay"
+        }
+      ]
+    },
+    "code-path": {
+      "comment": "Lower-case `::` paths name code (`plugins::manager`). Capitalised heads are types or enums (`Right::Call`).",
+      "match": "(?<![.@\\w])[a-z_]\\w*(?:::[a-z_]\\w*)+\\b",
+      "name": "entity.name.namespace.assay"
+    },
+    "quantifier": {
+      "comment": "`for x in C:`: the variable a law ranges over.",
+      "match": "(?<![.:@])\\b(for)\\s+([a-z_]\\w*)\\s+(in)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.control.loop.assay"
+        },
+        "2": {
+          "name": "variable.parameter.quantifier.assay"
+        },
+        "3": {
+          "name": "keyword.control.loop.assay"
+        }
+      }
+    },
+    "let": {
+      "match": "(?<![.:@])\\b(let)\\s+([a-z_]\\w*)",
+      "captures": {
+        "1": {
+          "name": "keyword.control.clause.assay"
+        },
+        "2": {
+          "name": "variable.other.readwrite.let.assay"
+        }
+      }
+    },
+    "laws-head": {
+      "comment": "`laws for x: T, k in C … {`: the binders are the law's variables.",
+      "begin": "(?<![.:@])\\b(laws)\\b",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.type.declaration.assay"
+        }
+      },
+      "end": "(?=\\{)",
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "match": "(?<![.\\w])([a-z_]\\w*)(?=\\s*:(?!:)|\\s+in\\b)",
+          "captures": {
+            "1": {
+              "name": "variable.parameter.binder.assay"
+            }
+          }
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#attributes"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#std"
+        },
+        {
+          "include": "#code-path"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#member"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#identifier"
+        }
+      ]
+    },
+    "member": {
+      "patterns": [
+        {
+          "comment": "`x.op(…)`: a call of an operation.",
+          "match": "(?<=[\\w)\\]]\\.)[a-z_]\\w*(?=\\s*\\()",
+          "name": "entity.name.function.member.assay"
+        },
+        {
+          "comment": "`x.field`: a field or member.",
+          "match": "(?<=[\\w)\\]]\\.)[a-z_]\\w*",
+          "name": "variable.other.property.assay"
+        }
+      ]
+    },
+    "identifier": {
+      "comment": "Any other lower-case name in an expression: a variable.",
+      "match": "(?<![.@\\w])[a-z_]\\w*\\b",
+      "name": "variable.other.readwrite.assay"
+    },
+    "rule-call": {
+      "comment": "`not_inside(await, scope: lock)`, `only_effect(A, net)`: effects and scopes are the language's own words, not variables.",
+      "begin": "\\b(not_inside|only_effect)\\s*(\\()",
+      "beginCaptures": {
+        "1": {
+          "name": "support.function.std.assay"
+        },
+        "2": {
+          "name": "punctuation.section.parens.begin.assay"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.parens.end.assay"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "match": "\\b(scope)\\s*(:)(?!:)",
+          "captures": {
+            "1": {
+              "name": "variable.parameter.named-argument.assay"
+            },
+            "2": {
+              "name": "punctuation.separator.assay"
+            }
+          }
+        },
+        {
+          "name": "variable.other.constant.scope.assay",
+          "match": "(?<![.\\w])(lock|executor|[a-z_]\\w*\\.transaction)\\b"
+        },
+        {
+          "name": "variable.other.constant.effect.assay",
+          "match": "(?<![.\\w])(net|fs\\.read|fs\\.write|http\\.serve|clock|random|env|process|storage\\.local|blocks|await|[a-z_]\\w*\\.(?:read|write))\\b"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#identifier"
+        }
+      ]
+    }
+  }
+}

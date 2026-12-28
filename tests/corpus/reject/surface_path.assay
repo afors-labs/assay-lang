@@ -1,0 +1,2 @@
+package t
+surface g = "x.graphql" {}

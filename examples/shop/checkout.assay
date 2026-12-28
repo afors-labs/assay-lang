@@ -1,0 +1,70 @@
+/// A small checkout backend: Postgres, a payment provider and email.
+package examples::shop
+
+unit GBP
+type Money = decimal @unit(GBP) @range(0..)
+record Line { sku: id, qty: u32 @range(1..=99), price: Money }
+enum OrderState { Pending, Paid, Shipped, Cancelled }
+enum CheckoutError { OutOfStock(id), PaymentDeclined, PaymentUnavailable }
+enum PayError { Declined, Unavailable }
+enum MailError { Bounced, Unavailable }
+
+store db: postgres {
+    frame orders {
+        id: id @key, customer: id, state: OrderState, total: Money, idem_key: string @unique
+    }
+    frame stock { sku: id @key, available: i64 }
+    frame outbox { id: id @key, order: id, event: string, sent: bool }
+}
+
+external Payments { async fn charge(amount: Money, idem_key: string) -> Result<id, PayError> }
+external Mailer { async fn send(customer: id, template: string) -> Result<(), MailError> }
+
+interface Checkout {
+    async fn place(customer: id, lines: List<Line>, idem_key: string) -> Result<id, CheckoutError>
+}
+
+component Api { uses Checkout }
+component Shop {
+    provides Checkout
+    uses Payments
+    effects db.write(orders, stock, outbox)
+}
+component Relay {
+    uses Mailer
+    effects db.write(outbox.sent)
+}
+
+rules {
+    api_via_shop: never_uses(Api, db)
+    no_net_in_tx: not_inside(net, scope: db.transaction)
+}
+
+machine OrderState for db.orders.state {
+    Pending -> Paid | Cancelled
+    Paid -> Shipped | Cancelled
+}
+
+invariants {
+    stock: for s in db.stock: s.available >= 0
+    charged: for o in db.orders where o.state in [Paid, Shipped]:
+        count(Payments.charge where .idem_key == o.idem_key && .ok) == 1
+    notified: eventually(for o in db.orders where o.state == Paid:
+        count(db.outbox where .order == o.id && .event == "order_paid") == 1)
+}
+
+laws for s: Shop, c: id, lines: List<Line>, key: string
+    where count(db.orders where .idem_key == key) == 0
+    && (for l in lines: sum(db.stock.available where .sku == l.sku) >= sum(lines.qty where .sku == l.sku))
+    under faults(Payments, Mailer), crash {
+    idempotent: concurrently(s.place(c, lines, key), s.place(c, lines, key))
+        then count(db.orders where .idem_key == key) <= 1
+    declined: s.place(c, lines, key) is Err(PaymentDeclined) && unchanged(db.orders, db.stock)
+        given Payments.charge = Err(Declined)
+}
+
+budgets {
+    place_p99: latency(Checkout.place, p99, load: 50[req/s]) <= 300[ms]
+}
+
+open "Partial stock: reject the whole order, or ship what's available?"

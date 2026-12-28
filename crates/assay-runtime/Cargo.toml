@@ -1,0 +1,16 @@
+[package]
+name = "assay-runtime"
+description = "What emitted tests run on: seeded generators, edge cases, shrinking, tolerances, verdicts"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shuttle = { version = "0.9", optional = true }
+
+[features]
+# Linearizability checks run their threads under shuttle, every switch a choice of the case.
+shuttle = ["dep:shuttle"]

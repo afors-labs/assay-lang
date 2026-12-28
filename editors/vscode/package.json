@@ -1,0 +1,118 @@
+{
+  "name": "assay",
+  "displayName": "Assay",
+  "description": "Assay spec language: highlighting, hover explanations, completion, checks and a live graph",
+  "version": "0.0.1",
+  "license": "(MIT OR Apache-2.0)",
+  "publisher": "afors-labs",
+  "private": true,
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "assay",
+        "aliases": [
+          "Assay",
+          "assay"
+        ],
+        "extensions": [
+          ".assay"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "assay",
+        "scopeName": "source.assay",
+        "path": "./syntaxes/assay.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Assay",
+      "properties": {
+        "assay.server.path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the assay-lsp binary. Empty: use the bundled one, then ~/.cargo/bin/assay-lsp, then PATH."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "assay.restartServer",
+        "title": "Assay: Restart Language Server"
+      },
+      {
+        "command": "assay.showGraph",
+        "title": "Assay: Open Graph to the Side",
+        "icon": "$(type-hierarchy)"
+      }
+    ],
+    "configurationDefaults": {
+      "[assay]": {
+        "editor.defaultFormatter": "afors-labs.assay",
+        "editor.semanticHighlighting.enabled": true
+      }
+    },
+    "menus": {
+      "editor/title": [
+        {
+          "command": "assay.showGraph",
+          "when": "editorLangId == assay",
+          "group": "navigation"
+        }
+      ]
+    },
+    "semanticTokenScopes": [
+      {
+        "language": "assay",
+        "scopes": {
+          "enumMember": [
+            "support.function.variant.assay"
+          ],
+          "variable.readonly": [
+            "variable.other.constant.effect.assay"
+          ],
+          "function.defaultLibrary": [
+            "support.function.std.assay"
+          ],
+          "type.defaultLibrary": [
+            "support.type.primitive.assay"
+          ],
+          "type": [
+            "entity.name.type.assay"
+          ],
+          "class": [
+            "entity.name.type.assay"
+          ],
+          "struct": [
+            "entity.name.type.assay"
+          ],
+          "enum": [
+            "entity.name.type.assay"
+          ],
+          "interface": [
+            "entity.name.type.assay"
+          ],
+          "method": [
+            "entity.name.function.member.assay"
+          ],
+          "namespace": [
+            "entity.name.namespace.assay"
+          ]
+        }
+      }
+    ]
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
+  }
+}
