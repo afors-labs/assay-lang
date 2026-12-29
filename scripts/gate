@@ -35,20 +35,17 @@ run() { step="$1"; shift; echo "== $step"; "$@" || fail; }
 
 run fmt cargo fmt --all --check
 
-# The example crates must not sit inside another cargo workspace (cargo refuses them, and so do
-# the tests that build them): a worktree under another checkout is one.
-d=$(dirname "$root")
-while [ "$d" != "/" ]; do
-  if [ -f "$d/Cargo.toml" ] && grep -q '^\[workspace\]' "$d/Cargo.toml"; then
-    cannot "$root is inside the cargo workspace at $d; run the gate from a checkout outside it (for example a clone under ~/src/afors-labs/.scratch)"
-  fi
-  d=$(dirname "$d")
-done
-
-# Everything the offline builds need must already be fetched.
+# Everything the offline builds need must already be fetched. Each example is its own workspace root.
 for manifest in Cargo.toml $(find examples -name Cargo.lock -not -path '*/target/*' | sed 's/Cargo.lock$/Cargo.toml/' | sort); do
-  cargo metadata --offline --locked --format-version 1 --manifest-path "$manifest" >/dev/null 2>&1 ||
-  cannot "dependencies of $manifest are not fetched; run: cargo fetch --locked --manifest-path $manifest (needs network)"
+  want="$root/$manifest"
+  got=$(cargo locate-project --workspace --offline --message-format plain --manifest-path "$manifest" 2>&1) || cannot "$manifest: $got"
+  [ "$got" = "$want" ] || cannot "$manifest is not its own workspace root (cargo says $got); add an empty [workspace] table to it"
+  cargo metadata --offline --locked --format-version 1 --manifest-path "$manifest" >/dev/null 2>"$tmp/meta.err" || {
+    if grep -qE 'no matching package|failed to download|offline' "$tmp/meta.err"; then
+      cannot "dependencies of $manifest are not fetched; run: cargo fetch --locked --manifest-path $manifest (needs network)"
+    fi
+    step="examples-manifest"; grep -m1 '^error' "$tmp/meta.err" || true; fail
+  }
 done
 
 run build cargo build --workspace --offline --locked

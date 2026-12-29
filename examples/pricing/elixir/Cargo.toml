@@ -9,3 +9,6 @@ publish = false
 # Needs Elixir 1.18 or later on the PATH.
 [dependencies]
 assay-runtime = { path = "../../../crates/assay-runtime" }
+
+# Keeps this crate its own workspace root, even inside another checkout (a worktree).
+[workspace]

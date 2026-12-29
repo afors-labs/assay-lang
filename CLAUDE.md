@@ -8,7 +8,7 @@ Assay is a spec language for checks that run against code (Rust engine, tree-sit
   It prints `GATE GREEN` or `GATE RED: <step>` (exit 0 or 1), and exits 2 if it can't run (for
   example crates not fetched: run `cargo fetch --locked`). It never downloads.
   `scripts/gate-selftest` checks the gate itself (`--full` adds the clean-tree run).
-- **Run the gate outside any other cargo workspace.** A worktree under the main checkout (`.claude/worktrees/`) makes cargo reject `examples/*/`; the gate exits 2 and says so. Use a clone under `.scratch/`.
+- **The gate runs in your worktree** (`.claude/worktrees/`): each example crate is its own cargo workspace root, so an enclosing checkout doesn't matter.
 - **Rust builds:** set `CARGO_BUILD_JOBS`; the gate puts build output under `$(dev-cache)` when
   that command exists.
 - **Tests:** every change and every command gets a test; a bug fix gets a test that fails before the

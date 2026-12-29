@@ -9,3 +9,6 @@ publish = false
 # Build the subject first: `go build -o subject .`.
 [dependencies]
 assay-runtime = { path = "../../../crates/assay-runtime" }
+
+# Keeps this crate its own workspace root, even inside another checkout (a worktree).
+[workspace]
