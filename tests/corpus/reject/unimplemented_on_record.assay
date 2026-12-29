@@ -1,0 +1,4 @@
+// `@unimplemented(level)` goes after a component's or interface's name; a record takes no
+// attributes there, and a bad level is a check error (N010), not a parse error.
+package t
+record Row @unimplemented(error) { id: id }

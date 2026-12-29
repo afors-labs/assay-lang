@@ -285,6 +285,14 @@ impl<'a> Checker<'a> {
         if a.name.text == "allow" {
             self.allow(a);
         }
+        if a.name.text == "unimplemented" && unimplemented_level(a).is_none() {
+            self.push(
+                a.span,
+                Severity::Error,
+                "N010",
+                "`@unimplemented` takes one level: `@unimplemented(info)`, `(warning)` or `(error)`".into(),
+            );
+        }
     }
 
     /// `@allow(lint, because: "…")`: one lint, by name, and the reason it doesn't apply (R003).
@@ -1113,5 +1121,21 @@ fn article(word: &str) -> &'static str {
         "an"
     } else {
         "a"
+    }
+}
+
+/// The level an item's `@unimplemented(level)` gives its planned (`C001`) findings: `None` when
+/// the attribute isn't one of `info`, `warning`, `error` as its only argument.
+pub fn unimplemented_level(a: &Attr) -> Option<Severity> {
+    let [arg] = a.args.as_deref()? else { return None };
+    if arg.name.is_some() {
+        return None;
+    }
+    let ExprKind::Path(p) = &arg.value.kind else { return None };
+    match (p.segs.len(), p.segs[0].text.as_str()) {
+        (1, "info") => Some(Severity::Info),
+        (1, "warning") => Some(Severity::Warning),
+        (1, "error") => Some(Severity::Error),
+        _ => None,
     }
 }

@@ -47,7 +47,10 @@ matrix and tensor types with symbolic dimensions.
   in no project is checked on its own.
 - `[check]` in `assay.toml` sets conformance policy. `unimplemented = "info" | "warning" |
   "error"` (default `info`) decides how items the spec declares but the code doesn't have
-  yet are reported (§5.2).
+  yet are reported (§5.2); a component or interface can set its own level with
+  `@unimplemented(info | warning | error)` (§13). `coverage_min = N` (a number from 0 to 100,
+  default none) makes `assay coverage` fail when less than N% of the code's public items are
+  covered or reached (§13). A `coverage_min` out of range is an error (`E002`).
 - Paths use `::`, as in `saleor::commerce`. Members use `.`, as in `m.spot` and
   `db.Order.status`. `std` is always available.
 - **Imports:** `use saleor::inventory::warehouse` brings one item into scope,
@@ -746,7 +749,10 @@ are defined by each language's binding document ([Rust](bindings/rust.md)); the 
 relative to the project. Conformance is checked **up to equivalence**: any idiomatic shape that
 satisfies the spec conforms. `assay conform` compares the spec with the code: each item, field,
 variant and operation conforms, is planned (`C001`, at the `[check] unimplemented` level), or
-differs (`C004`, an error). A check that needs something planned is itself reported planned
+differs (`C004`, an error). A component or interface may carry `@unimplemented(info | warning |
+error)` after its name: its own planned findings, and those of its operations, are reported at
+that level instead of the project's, so a spec can run ahead of its code in one place and be strict
+in another. Any other value is an error (`N010`). A check that needs something planned is itself reported planned
 (§8.7), so a spec can run ahead of its code.
 
 The binding is the **code layer**. It maps names the spec declares to code, and everything it
@@ -760,6 +766,16 @@ a line in `assay test`'s summary). Each type, trait and function of the code is 
 tests run it and `effects` lines follow calls into it) or **not covered** (neither). What isn't
 covered is listed with the effects it has, since those are what the spec can't see; it is a
 report, never an error (§1). Names the spec declares that no code has are listed as planned.
+Each part carries its declared visibility (`pub`, `pub(crate)`, or private; the JSON field
+`visibility` is `public`, `crate` or `private`), and what isn't covered is listed `pub` first. A
+`pub(super)` or `pub(in …)` item counts as `pub(crate)`; a method of a trait, or of a trait
+implementation, has the trait's or type's visibility.
+
+**The coverage gate.** `assay coverage --min PERCENT` (or `[check] coverage_min` in `assay.toml`;
+the command line wins, and of several projects the strictest applies) exits 1 when less than
+PERCENT of the `pub` types, traits and functions are covered or reached, and lists the `pub` ones
+that are not. Private and `pub(crate)` code never counts toward the percentage, covered or not;
+code with no `pub` items is 100%. Without a minimum, coverage is a report only.
 
 ## 14. Standard vocabulary (`std`)
 
@@ -770,6 +786,7 @@ offers them in completion. New kinds are added here, not in the grammar.
 |---|---|
 | Type attributes | `@unit`, `@range`, `@where`, `@key`, `@unique`, `@tz` |
 | Interface attributes | `@concurrency(shared \| exclusive \| immutable, linearizable: M)`, `@delivery(at_most_once \| at_least_once \| exactly_once, send: op, receive: op \| to: X.op)`, `@ordering(unordered \| total \| per_key)`, `@retries(n, backoff: …)`, `@cancel_safe`, `@public(…)` |
+| Interface and component attributes | `@unimplemented(info \| warning \| error)`: the level of this item's planned (`C001`) findings, over `[check] unimplemented` |
 | Frame attributes | `@grain(field \| (a, b))` |
 | Law forms | `increasing(e, x)`, `decreasing`, `convex`, `concave`, `homogeneous(e, x, y, …)`, `slope(e, x)`, `idempotent(call)` |
 | Formula checks | `reference(op, at: {…}[, stderr: k, seeds: n])`, `converges(param, order: p, over: […][, tol: t])` |
@@ -801,6 +818,7 @@ can't be turned off.
 | `N007` | an attribute after something it doesn't describe (`@calls` after a view's name, `@entry` after a `fn`) |
 | `N008` | a link that doesn't supply a param of the view it opens |
 | `N009` | a form (an action) that doesn't fill an input its operation requires |
+| `N010` | `@unimplemented` without exactly one level: `info`, `warning` or `error` |
 | `T001` / `T002` | type mismatch / record construction missing a field |
 | `U001` / `U002` / `U003` | incompatible units / non-dimensionless argument / wrong result unit |
 | `L001` | `f64` comparison without a tolerance |

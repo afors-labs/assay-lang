@@ -2,6 +2,7 @@
 //! `assay fmt <paths>`: lay specs out one way. `assay explain <word>`: document a keyword or
 //! std name.
 
+use std::collections::HashMap;
 use assay_check::diagnostics::Severity;
 use assay_check::lints;
 use assay_check::project::{Key, EDITIONS, MANIFEST};
@@ -593,6 +594,7 @@ fn lowered_with(paths: &[String], cmd: &str, all: bool, dir: Option<&Path>) -> R
                 locs: conform::spec_locations(&proj.an, &files),
                 unimplemented,
                 coverage_min,
+                item_unimplemented: conform::item_levels(&proj.an, &files),
                 rules,
             }
         })
@@ -626,6 +628,8 @@ struct Lowered {
     unimplemented: Severity,
     /// `[check] coverage_min`, as a percentage.
     coverage_min: Option<f64>,
+    /// Items with their own `@unimplemented(level)`, by qualified name.
+    item_unimplemented: HashMap<String, Severity>,
     /// The `rules` entries and `effects` lines, to check against facts read from the code.
     rules: assay_facts::rules::Spec,
 }
