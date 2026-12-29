@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Shows scripts/gate exits 1 naming the step on a broken tree, and 2 when dependencies are not fetched.
-# Pass --full to also check exit 0 on the clean tree (a full build and test run).
+# Without --full it ends SELFTEST INCOMPLETE (exit 2); --full adds a later-step RED case and exit 0 on the clean tree.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/dev/shm}/assay-selftest.XXXXXX")
@@ -9,7 +9,7 @@ expect() { # name want_code want_text -- command
   local name=$1 want=$2 text=$3; shift 4
   local out code=0
   out=$("$@" 2>&1) || code=$?
-  if [ "$code" != "$want" ] || ! grep -qF -- "$text" <<<"$out"; then
+  if [ "$code" != "$want" ] || ! tail -n1 <<<"$out" | grep -qF -- "$text"; then
     echo "SELFTEST FAIL: $name (exit $code, wanted $want and '$text')"; echo "$out" | tail -5; exit 1
   fi
   echo "ok: $name"
@@ -24,11 +24,15 @@ copy "$tmp/nodeps"
 mkdir -p "$tmp/nodeps/examples/zz"
 printf '[package]\nname = "zz"\nversion = "0.0.0"\n[dependencies]\nnot-fetched-selftest-crate = "=9.9.9"\n' > "$tmp/nodeps/examples/zz/Cargo.toml"
 printf 'version = 4\n\n[[package]]\nname = "not-fetched-selftest-crate"\nversion = "9.9.9"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "0000000000000000000000000000000000000000000000000000000000000000"\n\n[[package]]\nname = "zz"\nversion = "0.0.0"\ndependencies = ["not-fetched-selftest-crate"]\n' > "$tmp/nodeps/examples/zz/Cargo.lock"
-expect "unfetched dependencies -> 2" 2 "cargo fetch" -- "$here/scripts/gate" "$tmp/nodeps"
+expect "unfetched dependencies -> 2" 2 "GATE COULD NOT RUN" -- "$here/scripts/gate" "$tmp/nodeps"
 
 if [ "${1:-}" = "--full" ]; then
+  copy "$tmp/badcheck"
+  printf 'this is not valid assay\n' > "$tmp/badcheck/examples/zz-bad.assay"
+  expect "bad example -> 1 naming check-examples" 1 "GATE RED: check-examples" -- "$here/scripts/gate" "$tmp/badcheck"
   expect "clean tree -> 0" 0 "GATE GREEN" -- "$here/scripts/gate" "$here"
 else
-  echo "notice: pass --full to check the clean tree (slow)"
+  echo "SELFTEST INCOMPLETE: pass --full for the clean-tree and later-step cases"
+  exit 2
 fi
 echo "SELFTEST PASS"
