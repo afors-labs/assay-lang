@@ -154,6 +154,8 @@ struct Module {
 
 struct Source {
     modules: Vec<Module>,
+    /// Modules whose file wasn't found: each is a comment in the draft.
+    notes: Vec<String>,
 }
 
 impl Source {
@@ -162,14 +164,14 @@ impl Source {
         if !lib.is_file() {
             return Err(format!("{}: no src/lib.rs (only a library crate can be drafted)", dir.display()));
         }
-        let mut modules = Vec::new();
-        walk(&lib, dir.join("src"), Vec::new(), true, &mut modules)?;
-        Ok(Source { modules })
+        let mut src = Source { modules: Vec::new(), notes: Vec::new() };
+        walk(&lib, dir.join("src"), Vec::new(), true, &mut src)?;
+        Ok(src)
     }
 }
 
 /// Reads one file as module `path`; `dir` is where its child modules' files are.
-fn walk(file: &Path, dir: PathBuf, path: Vec<String>, public: bool, out: &mut Vec<Module>) -> Result<(), String> {
+fn walk(file: &Path, dir: PathBuf, path: Vec<String>, public: bool, out: &mut Source) -> Result<(), String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let parsed = syn::parse_file(&text).map_err(|e| format!("{}: {e}", file.display()))?;
     inline(parsed.items, file, dir, path, public, out)
@@ -181,10 +183,10 @@ fn inline(
     dir: PathBuf,
     path: Vec<String>,
     public: bool,
-    out: &mut Vec<Module>,
+    out: &mut Source,
 ) -> Result<(), String> {
-    let at = out.len();
-    out.push(Module { path: path.clone(), public, items: Vec::new() });
+    let at = out.modules.len();
+    out.modules.push(Module { path: path.clone(), public, items: Vec::new() });
     let mut kept = Vec::new();
     for item in items {
         if let syn::Item::Mod(m) = &item {
@@ -202,13 +204,28 @@ fn inline(
                 None => {
                     let a = dir.join(format!("{name}.rs"));
                     let b = dir.join(&name).join("mod.rs");
-                    let (f, child_dir) = if a.is_file() {
+                    let (f, child_dir) = if let Some(p) = path_attr(&m.attrs) {
+                        // `#[path = "x.rs"]`: relative to this file's folder; its own children are
+                        // beside it, as for a `mod.rs`.
+                        let f = file.parent().unwrap_or(Path::new(".")).join(p);
+                        let d = f.parent().unwrap_or(Path::new(".")).to_path_buf();
+                        (f, d)
+                    } else if a.is_file() {
                         (a, dir.join(&name))
                     } else if b.is_file() {
                         (b, dir.join(&name))
                     } else {
-                        return Err(format!("{}: no file for `mod {name};`", file.display()));
+                        out.notes.push(format!("// module {}: not read (no file for `mod {name};`)", child.join("::")));
+                        continue;
                     };
+                    if !f.is_file() {
+                        out.notes.push(format!(
+                            "// module {}: not read ({} isn't a file)",
+                            child.join("::"),
+                            comment(&f.display().to_string())
+                        ));
+                        continue;
+                    }
                     walk(&f, child_dir, child, child_public, out)?;
                 }
             }
@@ -216,8 +233,19 @@ fn inline(
         }
         kept.push(item);
     }
-    out[at].items = kept;
+    out.modules[at].items = kept;
     Ok(())
+}
+
+/// The file `#[path = "…"]` names.
+fn path_attr(attrs: &[syn::Attribute]) -> Option<String> {
+    attrs.iter().find_map(|a| match &a.meta {
+        syn::Meta::NameValue(nv) if nv.path.is_ident("path") => match &nv.value {
+            syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(s.value()),
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 /// `#[cfg(test)]`, `#[test]` and `#[doc(hidden)]`: not part of what a person would write down.
@@ -906,6 +934,12 @@ impl<'a> Draft<'a> {
             self.o.package, self.o.commit
         ));
         out.push_str(&format!("package {}\n\n", self.krate));
+        for n in &self.src.notes {
+            out.push_str(&format!("{}\n", comment(n)));
+        }
+        if !self.src.notes.is_empty() {
+            out.push('\n');
+        }
         out.push_str(&body);
         out.push_str(&format!("bind {} = rust(\"{}\") {{\n", self.krate, quoted(&self.o.root)));
         for b in &binds {

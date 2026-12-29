@@ -13,6 +13,13 @@ macro_rules! sneaky {
 }
 mod hidden;
 
+#[path = "other/renamed.rs"]
+pub mod pathed;
+
+/// Compiled out, with no file: the draft says it didn't read it.
+#[cfg(any())]
+pub mod ghost;
+
 pub use hidden::Exported;
 
 /// A tuple struct has no named fields.

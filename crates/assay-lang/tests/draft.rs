@@ -196,6 +196,10 @@ fn a_planted_crate_is_drafted_with_what_the_spec_can_say_and_comments_for_the_re
     has("Instant = type(\"std::time::Instant\")");
     has("fn wait(d: Instant) -> bool");
     has("// fn take: not written (parameter `host: String` is taken by value");
+    // A `#[path]` module is read; one with no file is a comment, not a failure.
+    has("component Pathed {");
+    has("fn shout(word: string) -> bool");
+    has("// module ghost: not read");
     has("component Planted {");
     has("Planted = module(\"crate\")");
     has("// fn spawn_all: not written (parameter `jobs: Vec<Job>` is taken by value");
