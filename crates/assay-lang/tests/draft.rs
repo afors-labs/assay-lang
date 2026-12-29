@@ -197,6 +197,9 @@ fn a_planted_crate_is_drafted_with_what_the_spec_can_say_and_comments_for_the_re
     has("fn wait(d: Instant) -> bool");
     has("// fn take: not written (parameter `host: String` is taken by value");
     // A `#[path]` module is read; one with no file is a comment, not a failure.
+    // A module named like a built-in type of the spec doesn't take its name.
+    has("component ListModule {");
+    lacks("component List {");
     has("component Pathed {");
     has("fn shout(word: string) -> bool");
     has("// module ghost: not read");

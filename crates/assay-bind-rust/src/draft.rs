@@ -36,54 +36,11 @@ pub struct Options {
     pub commit: String,
 }
 
-/// The words the spec language reserves: a Rust name that is one can't be written.
-const KEYWORDS: &[&str] = &[
-    "package",
-    "use",
-    "unit",
-    "type",
-    "record",
-    "enum",
-    "interface",
-    "external",
-    "component",
-    "subsystem",
-    "store",
-    "frame",
-    "surface",
-    "view",
-    "machine",
-    "invariants",
-    "laws",
-    "formula",
-    "rules",
-    "budgets",
-    "sketch",
-    "bind",
-    "open",
-    "free",
-    "fn",
-    "async",
-    "provides",
-    "uses",
-    "param",
-    "effects",
-    "none",
-    "let",
-    "for",
-    "in",
-    "is",
-    "where",
-    "given",
-    "with",
-    "under",
-    "tol",
-    "except",
-    "because",
-    "then",
-    "true",
-    "false",
-];
+/// Whether the spec language reserves the word (its lexer's own list): a Rust name that is one
+/// can't be written.
+fn is_keyword(name: &str) -> bool {
+    assay_syntax::Kw::parse(name).is_some()
+}
 
 /// A Rust name as the spec would spell it: without the `r#` of a raw identifier.
 trait Plain {
@@ -99,7 +56,7 @@ impl Plain for syn::Ident {
 /// Why the spec language can't write a name, if it can't: it is one of its keywords, or not ASCII
 /// (its lexer reads ASCII names only).
 fn unwritable(name: &str) -> Option<&'static str> {
-    if KEYWORDS.contains(&name) {
+    if is_keyword(name) {
         Some("a keyword of the spec language")
     } else if !name.is_ascii() {
         Some("not ASCII, which the spec language's names must be")
@@ -402,7 +359,7 @@ impl<'a> Draft<'a> {
         for i in order {
             let e = &mut self.entries[i];
             let mut spec = e.name.clone();
-            if taken.contains(&spec) || KEYWORDS.contains(&spec.as_str()) || BUILTINS.contains(&spec.as_str()) {
+            if taken.contains(&spec) || is_keyword(&spec) || BUILTINS.contains(&spec.as_str()) {
                 let prefix: String = e.module.iter().map(|s| pascal(s)).collect();
                 spec = format!("{prefix}{}", e.name);
             }
@@ -449,7 +406,7 @@ impl<'a> Draft<'a> {
                 None => pascal(&self.krate),
             };
             let mut name = base.clone();
-            while self.names.contains(&name) || KEYWORDS.contains(&name.as_str()) {
+            while self.names.contains(&name) || is_keyword(&name) || BUILTINS.contains(&name.as_str()) {
                 name.push_str("Module");
             }
             self.names.insert(name.clone());
@@ -769,7 +726,7 @@ impl<'a> Draft<'a> {
                     Found::Std(path) => {
                         let mut name = path.last()?.clone();
                         let full = path.join("::");
-                        if KEYWORDS.contains(&name.as_str()) || BUILTINS.contains(&name.as_str()) {
+                        if is_keyword(&name) || BUILTINS.contains(&name.as_str()) {
                             return None;
                         }
                         if self.names.contains(&name) {
@@ -1107,9 +1064,19 @@ impl<'a> Draft<'a> {
         let mut set: BTreeSet<&str> = BTreeSet::new();
         let mut seen = false;
         let module = module.join("::");
+        // The facts name an implemented trait by its bare name: with two traits of one name
+        // in the crate, an implementation can't be told apart, so only the trait's own body counts.
+        let ambiguous = self
+            .src
+            .modules
+            .iter()
+            .flat_map(|m| &m.items)
+            .filter(|i| matches!(i, syn::Item::Trait(t) if t.ident.plain() == tr))
+            .count()
+            > 1;
         for f in &facts.functions {
             let own = f.name == format!("{tr}::{method}") && f.module == module;
-            let imp = f.implements.as_deref() == Some(tr) && f.name.rsplit("::").next() == Some(method);
+            let imp = !ambiguous && f.implements.as_deref() == Some(tr) && f.name.rsplit("::").next() == Some(method);
             if own || imp {
                 seen = true;
                 set.extend(f.uses.iter().map(|u| u.effect.as_str()));
@@ -1225,7 +1192,7 @@ fn to_tokens<T: quote::ToTokens>(t: &T) -> TokenStream {
     ts
 }
 
-/// The item's head for a comment: `pub struct Name`.
+/// The item's name, for a comment.
 fn rust_item_head(id: &syn::Ident) -> String {
     id.plain()
 }
@@ -1386,5 +1353,18 @@ mod hostile {
         let text = draft(&planted(), None, &o("a\"b\\c")).unwrap();
         assert!(text.contains("rust(\"a\\\"b\\\\c\")"), "{text}");
         assert!(draft(&planted(), None, &o("a\nb")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod words {
+    use super::*;
+
+    #[test]
+    fn the_keywords_are_the_lexers() {
+        for k in assay_syntax::Kw::ALL {
+            assert!(is_keyword(k.as_str()), "{}", k.as_str());
+        }
+        assert!(!is_keyword("loop") && !is_keyword("String"));
     }
 }

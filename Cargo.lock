@@ -9,6 +9,7 @@ dependencies = [
  "assay-check",
  "assay-facts",
  "assay-ir",
+ "assay-syntax",
  "proc-macro2",
  "quote",
  "syn 2.0.119",

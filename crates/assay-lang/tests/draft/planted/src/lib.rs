@@ -4,6 +4,13 @@ use std::time::Duration;
 
 pub mod net;
 
+/// Named like a built-in type of the spec.
+pub mod list {
+    pub fn size(items: &[String]) -> u32 {
+        items.len() as u32
+    }
+}
+
 /// A type macro whose literal holds a line break and a `rules` block: echoed into a comment
 /// it must stay inside the comment.
 macro_rules! sneaky {

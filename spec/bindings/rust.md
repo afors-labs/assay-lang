@@ -136,6 +136,13 @@ Only items a user of the crate can name are written: `pub` ones in `pub` modules
 by a `pub use` at the root. Private, `pub(crate)` and test-only items are left out. Names that
 two modules share are prefixed by the module's.
 
+The draft reads the crate with rust-analyzer, which runs the crate's build scripts and proc
+macros, and runs `git rev-parse` and `git status` in the crate's folder for the header, so that
+folder's git configuration (for example `core.fsmonitor`) runs too: draft only code you would
+build. Text from the code that goes into a comment is put on one line, bind strings are escaped,
+and the draft is parsed before it is written and refused if it holds anything but declarations
+and the `bind` block.
+
 Each function's direct effects are written as `// observed effects: net, clock` (`none` when the
 facts show none); a call through a function the code doesn't follow isn't included, so the
 comment says what was seen, not what is true. The draft has no `effects` lines for the author
