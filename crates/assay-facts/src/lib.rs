@@ -27,6 +27,10 @@ pub struct Facts {
     pub items: Vec<CodeItem>,
     /// Every function and method, tests left out.
     pub functions: Vec<Function>,
+    /// What the binding could not read, and what it did instead (a module it couldn't find
+    /// counts as private).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +50,8 @@ pub enum Visibility {
     Public,
     /// `pub(crate)`, `pub(super)`, `pub(in path)`.
     Crate,
-    /// No modifier, or `pub(self)`.
+    /// No modifier, or `pub(self)`. Also an implementation of another crate's trait
+    /// (`Display::fmt`): it is no API of its own and is covered with its type.
     #[default]
     Private,
 }
@@ -85,6 +90,10 @@ pub struct Function {
     /// For a method, the type it is on (`ShardedInventory`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// The id of that type (or, for a trait's own method, of the trait), when the binding could
+    /// resolve it: two types of one name in different modules stay apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<String>,
     /// For a method of a trait implementation, the trait (`Inventory`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub implements: Option<String>,

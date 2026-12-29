@@ -52,11 +52,6 @@ fn has_lib(dir: &Path) -> bool {
         || std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|t| t.lines().any(|l| l.trim() == "[lib]"))
 }
 
-/// A binary's own source: nothing in it is public API.
-fn is_bin(path: &str) -> bool {
-    path == "src/main.rs" || path.starts_with("src/bin/")
-}
-
 /// The crate's own source, not its tests, benches or examples, nor path dependencies.
 fn in_scope(path: &str) -> bool {
     !path.starts_with("../")
@@ -85,7 +80,7 @@ fn innermost(fns: &[Reading], p: Pos) -> Option<usize> {
 fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut Facts, tree: &mut tree::Tree) {
     let loc = |p: Pos| Loc { file: d.path.clone(), line: p.0 + 1, col: p.1 + 1 };
     let in_test = |p: Pos| syn.tests.iter().any(|&r| within(p, r));
-    tree.document(d, syn, is_bin(&d.path));
+    tree.document(d, syn, package);
     // Functions, and the ranges they cover.
     let mut fns: Vec<Reading> = Vec::new();
     for o in d.occurrences.iter().filter(|o| o.definition) {
@@ -106,6 +101,7 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
                 name,
                 module: sym.module(),
                 owner,
+                owner_id: None,
                 implements,
                 is_async,
                 at: loc(o.start),
@@ -116,9 +112,6 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
             };
             if let Some((_, owner)) = syn.owners.iter().find(|(p, _)| *p == o.start) {
                 tree.link(d, &f.id, owner);
-            }
-            if is_bin(&d.path) {
-                tree.bin.insert(f.id.clone());
             }
             fns.push(Reading { f, range, refs: Vec::new(), uses: Vec::new() });
         } else if matches!(sym.descs.last(), Some(scip::Desc::Type(n)) if n != "impl")
@@ -136,9 +129,6 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
                 at: loc(o.start),
                 visibility: syn.vis.iter().find(|&&(p, _)| p == o.start).map(|&(_, v)| v).unwrap_or_default(),
             });
-            if is_bin(&d.path) {
-                tree.bin.insert(o.symbol.clone());
-            }
         }
     }
     // What each function refers to, and the effects it has itself.

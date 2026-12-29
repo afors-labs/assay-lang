@@ -49,6 +49,7 @@ fn func(id: &str, name: &str, module: &str, owner: Option<&str>) -> Function {
         name: name.into(),
         module: module.into(),
         owner: owner.map(Into::into),
+        owner_id: None,
         implements: None,
         is_async: false,
         visibility: Visibility::Public,
@@ -95,6 +96,7 @@ fn facts() -> Facts {
         package: "shop".into(),
         items: vec![item("Api#", "Api", ""), item("Relay#", "Relay", ""), item("shop/Shop#", "Shop", "shop")],
         functions: vec![handle, legacy, place, send, stray, route],
+        ..Facts::default()
     }
 }
 

@@ -1975,3 +1975,9 @@ fn allow_completes_and_explains_lints() {
     let md = hover_md(PRICING, &entry("@allow(float_com$0pare, because: \"x\")"));
     assert!(md.contains("assay::float_compare") && md.contains("lint L001"), "{md}");
 }
+
+#[test]
+fn unimplemented_completes_its_levels() {
+    let v = labels("", "component Late @unimplemented($0) {}");
+    has(&v, &["info", "warning", "error"]);
+}

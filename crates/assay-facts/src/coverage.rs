@@ -120,10 +120,14 @@ pub fn coverage(specs: &[&Spec], facts: &Facts) -> Coverage {
     let mut item_by: Vec<Option<String>> = vec![None; items.len()];
     let mut fn_by: Vec<Option<String>> = vec![None; fns.len()];
     let item_ix: HashMap<&str, usize> = items.iter().enumerate().map(|(i, x)| (x.id.as_str(), i)).collect();
-    // The item each method belongs to: its owner's name, in its own module if there are two.
+    // The item each method belongs to: the one its owner id names; with no id (the binding
+    // couldn't resolve it), the owner's name, in its own module if there are two.
     let owner_of: Vec<Option<usize>> = fns
         .iter()
         .map(|f| {
+            if let Some(id) = f.owner_id.as_deref() {
+                return item_ix.get(id).copied();
+            }
             let o = f.owner.as_deref()?;
             items
                 .iter()

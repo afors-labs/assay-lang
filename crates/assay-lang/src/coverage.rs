@@ -50,6 +50,9 @@ pub fn coverage(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    for n in &facts.notes {
+        eprintln!("note: {n}");
+    }
     let c = of(&modules, &facts);
     // The command line beats the project; of several projects, the strictest.
     let min = min.or_else(|| modules.iter().filter_map(|m| m.coverage_min).reduce(f64::max));
