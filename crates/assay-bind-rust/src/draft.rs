@@ -110,6 +110,9 @@ const BUILTINS: &[&str] = &[
 /// Writes the draft for the crate in `dir`. `facts` gives each function's direct effects; without
 /// them the draft says nothing about effects.
 pub fn draft(dir: &Path, facts: Option<&Facts>, o: &Options) -> Result<String, String> {
+    if o.root.chars().any(char::is_control) {
+        return Err(format!("the crate's folder name has a control character: {:?}", o.root));
+    }
     let src = Source::read(dir)?;
     let mut d = Draft::new(&src, facts, o);
     d.plan();
@@ -736,8 +739,8 @@ impl<'a> Draft<'a> {
     }
 
     /// A parameter as the tests pass it: numbers and `bool` by value, the rest by reference.
-    /// Not `strict`: an owned value or a `&mut` is also written (the tests don't call it).
-    fn param(&mut self, t: &syn::Type, c: &Scope, strict: bool) -> Option<String> {
+    /// A parameter exactly as the tests pass it, so `conform` can call what is written.
+    fn param(&mut self, t: &syn::Type, c: &Scope) -> Option<String> {
         const SCALARS: [&str; 6] = ["f64", "i32", "i64", "u32", "u64", "bool"];
         match t {
             syn::Type::Reference(r) if r.mutability.is_none() => match &*r.elem {
@@ -761,7 +764,7 @@ impl<'a> Draft<'a> {
             syn::Type::Reference(_) => None,
             other => {
                 let spec = self.ty(other, c)?;
-                if strict && !(SCALARS.contains(&spec.as_str()) || spec == "()") {
+                if !(SCALARS.contains(&spec.as_str()) || spec == "()") {
                     return None;
                 }
                 Some(spec)
@@ -770,7 +773,7 @@ impl<'a> Draft<'a> {
     }
 
     /// An operation: `async fn name(a: A) -> R`, or why it can't be written.
-    fn op(&mut self, sig: &syn::Signature, c: &Scope, strict: bool) -> Result<String, String> {
+    fn op(&mut self, sig: &syn::Signature, c: &Scope) -> Result<String, String> {
         if has_generics(&sig.generics) {
             return Err(format!("generic: {}", generics_note(&sig.generics)));
         }
@@ -782,7 +785,7 @@ impl<'a> Draft<'a> {
         for a in &sig.inputs {
             match a {
                 syn::FnArg::Receiver(r) => {
-                    if strict && (r.reference.is_none() || r.mutability.is_some() || r.colon_token.is_some()) {
+                    if r.reference.is_none() || r.mutability.is_some() || r.colon_token.is_some() {
                         return Err("it doesn't take `&self` (the tests call `s.op(…)` on a shared reference)".into());
                     }
                 }
@@ -794,10 +797,10 @@ impl<'a> Draft<'a> {
                     if KEYWORDS.contains(&pname.as_str()) {
                         return Err(format!("parameter `{pname}` is a keyword of the spec language"));
                     }
-                    match self.param(&t.ty, c, strict) {
+                    match self.param(&t.ty, c) {
                         Some(s) => params.push(format!("{pname}: {s}")),
                         None => {
-                            let owned = strict && self.ty(&t.ty, c).is_some();
+                            let owned = self.ty(&t.ty, c).is_some();
                             return Err(if owned {
                                 format!(
                                     "parameter `{pname}: {}` is taken by value (the tests pass a reference)",
@@ -829,7 +832,7 @@ impl<'a> Draft<'a> {
         self.facts?;
         let set = self.effects.get(&(module.join("::"), name.to_string()))?;
         let list = if set.is_empty() { "none".to_string() } else { set.iter().cloned().collect::<Vec<_>>().join(", ") };
-        Some(format!("// observed effects: {list}"))
+        Some(comment(&format!("// observed effects: {list}")))
     }
 
     fn bind_path(&self, e: &Entry) -> String {
@@ -865,7 +868,7 @@ impl<'a> Draft<'a> {
         // Types from `std`, which everything written named.
         for (name, path) in self.foreign.clone() {
             body.push_str(&format!("// Rust type: {path}\ntype {name}\n\n"));
-            binds.push(format!("{name} = type(\"{path}\")"));
+            binds.push(format!("{name} = type(\"{}\")", quoted(&path)));
         }
         body.push_str(&tail);
         let mut out = String::new();
@@ -878,7 +881,7 @@ impl<'a> Draft<'a> {
         ));
         out.push_str(&format!("package {}\n\n", self.krate));
         out.push_str(&body);
-        out.push_str(&format!("bind {} = rust(\"{}\") {{\n", self.krate, self.o.root));
+        out.push_str(&format!("bind {} = rust(\"{}\") {{\n", self.krate, quoted(&self.o.root)));
         for b in &binds {
             out.push_str(&format!("    {b}\n"));
         }
@@ -1002,7 +1005,7 @@ impl<'a> Draft<'a> {
                     match ti {
                         syn::TraitItem::Fn(f) => {
                             let mname = f.sig.ident.to_string();
-                            match self.op(&f.sig, &sc, true) {
+                            match self.op(&f.sig, &sc) {
                                 Ok(sig) => {
                                     if let Some(e) = self.trait_effects(&name, &mname, &module) {
                                         lines.push(e);
@@ -1025,7 +1028,7 @@ impl<'a> Draft<'a> {
             }
         }
         if !at_root {
-            binds.push(format!("{spec} = {bind_kind}(\"{}\")", self.bind_path(&self.entries[i])));
+            binds.push(format!("{spec} = {bind_kind}(\"{}\")", quoted(&self.bind_path(&self.entries[i]))));
         }
         out
     }
@@ -1048,7 +1051,7 @@ impl<'a> Draft<'a> {
             return None;
         }
         let list = if set.is_empty() { "none".to_string() } else { set.into_iter().collect::<Vec<_>>().join(", ") };
-        Some(format!("// observed effects (declaration and implementations): {list}"))
+        Some(comment(&format!("// observed effects (declaration and implementations): {list}")))
     }
 
     fn write_component(&mut self, ci: usize, binds: &mut Vec<String>) -> String {
@@ -1064,7 +1067,7 @@ impl<'a> Draft<'a> {
             let generics: HashSet<String> = HashSet::new();
             let sc = Scope { module: &module, uses: &uses, generics: &generics };
             let fname = f.sig.ident.to_string();
-            match self.op(&f.sig, &sc, false) {
+            match self.op(&f.sig, &sc) {
                 Ok(sig) => {
                     if let Some(e) = self.effects_line(&module, &fname) {
                         lines.push(e);
@@ -1076,7 +1079,7 @@ impl<'a> Draft<'a> {
         }
         let mut path = vec!["crate".to_string()];
         path.extend(module.iter().cloned());
-        binds.push(format!("{name} = module(\"{}\")", path.join("::")));
+        binds.push(format!("{name} = module(\"{}\")", quoted(&path.join("::"))));
         let mut out = format!("component {name} {{\n");
         for l in lines {
             out.push_str(&format!("    {l}\n"));
@@ -1240,7 +1243,19 @@ fn tokens(ts: TokenStream) -> String {
         }
     }
     walk(ts, &mut out, &mut prev, &mut tight_next);
-    out.trim().to_string()
+    comment(out.trim())
+}
+
+/// Text from the code, for a `//` comment of the draft: one line, so a line break in a literal
+/// can't end the comment and start spec syntax. Control characters and Unicode line breaks
+/// become spaces.
+fn comment(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c }).collect()
+}
+
+/// A string for a `bind` entry: `\` and `"` escaped.
+fn quoted(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 fn pascal(s: &str) -> String {
@@ -1275,5 +1290,33 @@ mod tests {
     fn names_become_pascal_case() {
         assert_eq!(pascal("order_book"), "OrderBook");
         assert_eq!(pascal("my-crate"), "MyCrate");
+    }
+}
+
+#[cfg(test)]
+mod hostile {
+    use super::*;
+
+    fn planted() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../assay-lang/tests/draft/planted")
+    }
+
+    #[test]
+    fn comments_are_one_line() {
+        assert_eq!(comment("a\nrules R {\r\n}\u{2028}//"), "a rules R {  } //");
+    }
+
+    #[test]
+    fn a_literal_with_a_line_break_stays_in_its_comment() {
+        let t: syn::Type = syn::parse_str("t!(\"\nrules R {\n}\n//\")").unwrap();
+        assert!(!rust(&t).contains('\n'), "{}", rust(&t));
+    }
+
+    #[test]
+    fn the_root_is_escaped_and_a_control_character_in_it_refused() {
+        let o = |root: &str| Options { package: "planted".into(), root: root.into(), commit: "abc".into() };
+        let text = draft(&planted(), None, &o("a\"b\\c")).unwrap();
+        assert!(text.contains("rust(\"a\\\"b\\\\c\")"), "{text}");
+        assert!(draft(&planted(), None, &o("a\nb")).is_err());
     }
 }

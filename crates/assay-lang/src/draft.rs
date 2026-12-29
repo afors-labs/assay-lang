@@ -64,6 +64,10 @@ pub fn draft(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(what) = claims(&text) {
+        eprintln!("internal error: the draft would claim behaviour ({what}); nothing was written");
+        return ExitCode::from(2);
+    }
     match out {
         Some(f) => match std::fs::write(&f, text) {
             Ok(()) => ExitCode::SUCCESS,
@@ -173,5 +177,54 @@ fn commit(dir: &Path) -> String {
             _ => h,
         },
         _ => "unknown".into(),
+    }
+}
+
+/// What a draft must not hold: it declares and binds, and claims nothing. `Some(what)` if the
+/// text has anything else (a `rules`, `laws`, `invariants` or `budgets` block, an `effects`
+/// line, a store, machine, sketch…), whatever the code put in its comments.
+pub(crate) fn claims(text: &str) -> Option<String> {
+    use assay_syntax::ast::{ItemKind, Member};
+    let parsed = assay_syntax::parse(text);
+    if !parsed.errors.is_empty() {
+        return Some("it doesn't parse".into());
+    }
+    for item in &parsed.file.items {
+        match &item.kind {
+            ItemKind::Type { .. } | ItemKind::Record { .. } | ItemKind::Enum { .. } | ItemKind::Bind { .. } => {}
+            ItemKind::Iface { members, .. } => {
+                if members.iter().any(|m| !matches!(m, Member::Fn(f) if f.effects.is_none())) {
+                    return Some("an interface or component with more than operations".into());
+                }
+            }
+            other => return Some(format!("a `{}` item", other.keyword())),
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::claims;
+
+    #[test]
+    fn a_draft_that_only_declares_claims_nothing() {
+        let ok = "package p\n\nrecord R { a: u32 }\ncomponent C {\n    fn f(a: u32) -> u32\n}\nbind p = rust(\"x\") {\n    C = module(\"crate::c\")\n}\n";
+        assert_eq!(claims(ok), None);
+    }
+
+    #[test]
+    fn rules_effects_and_the_rest_are_claims() {
+        for bad in [
+            "package p\n\nrules R {\n    effects net\n}\n",
+            "package p\n\ncomponent C {\n    fn f() effects net\n}\n",
+            "package p\n\ncomponent C {\n    effects none\n}\n",
+            "package p\n\ninvariants I {\n}\n",
+            "package p\n\nlaws L {\n}\n",
+            "package p\n\nbudgets B {\n}\n",
+            "package p\n\nrecord R {",
+        ] {
+            assert!(claims(bad).is_some(), "{bad}");
+        }
     }
 }

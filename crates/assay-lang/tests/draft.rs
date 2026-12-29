@@ -151,6 +151,9 @@ fn a_planted_crate_is_drafted_with_what_the_spec_can_say_and_comments_for_the_re
     has("// field cache: std::sync::Arc<std::sync::Mutex<Vec<u8>>> (no spelling in the spec)");
     has("// field is: a keyword of the spec language");
     lacks("secret");
+    // Code can't put spec syntax into the draft through the comments that echo it.
+    assert!(!d.lines().any(|l| l.trim_start().starts_with("rules") || l.trim_start().starts_with("effects")), "{d}");
+    has("// field injected: ");
     // An enum keeps the variants it can write.
     has("Retry { after: u32, reason: string },");
     has("// variant Weighted: has no spelling in the spec");
@@ -183,9 +186,10 @@ fn a_planted_crate_is_drafted_with_what_the_spec_can_say_and_comments_for_the_re
     has("type Instant\n");
     has("Instant = type(\"std::time::Instant\")");
     has("fn wait(d: Instant) -> bool");
+    has("// fn take: not written (parameter `host: String` is taken by value");
     has("component Planted {");
     has("Planted = module(\"crate\")");
-    has("// fn spawn_all: not written (parameter `label: impl Into<String>` has no spelling)");
+    has("// fn spawn_all: not written (parameter `jobs: Vec<Job>` is taken by value");
     assert_clean(&dir);
 }
 

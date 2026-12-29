@@ -12,6 +12,11 @@ pub fn pure(a: u32, b: u32) -> u32 {
 }
 
 /// Its only `std` type is in a signature.
-pub fn wait(d: std::time::Instant) -> bool {
+pub fn wait(d: &std::time::Instant) -> bool {
     d.elapsed().as_secs() > 0
+}
+
+/// Taken by value: the tests pass a reference, so it is a comment.
+pub fn take(host: String) -> bool {
+    !host.is_empty()
 }

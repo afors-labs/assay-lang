@@ -3,6 +3,14 @@
 use std::time::Duration;
 
 pub mod net;
+
+/// A type macro whose literal holds a line break and a `rules` block: echoed into a comment
+/// it must stay inside the comment.
+macro_rules! sneaky {
+    ($s:literal) => {
+        u8
+    };
+}
 mod hidden;
 
 pub use hidden::Exported;
@@ -19,6 +27,11 @@ pub struct Job {
     pub tags: Vec<String>,
     pub cache: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     pub is: bool,
+    pub injected: sneaky!("
+rules Injected {
+    effects net
+}
+//"),
     secret: String,
 }
 
