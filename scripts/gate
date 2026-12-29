@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Assay gate (decision C21): every check an agent runs before a PR, as in CONTRIBUTING.md.
+# Usage: scripts/gate [path-inside-the-repo]
+# Exit 0 = green, 1 = red (last line names the step), 2 = could not run.
+# Offline only: it never downloads anything.
+set -euo pipefail
+
+start="${1:-.}"
+cd "$start"
+root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+# A copy without .git (the self-test) is its own root.
+[ -f "$root/Cargo.toml" ] || root=$(pwd)
+cd "$root"
+
+step=""
+fail() { echo "GATE RED: $step"; exit 1; }
+cannot() { echo "GATE COULD NOT RUN: $1" >&2; exit 2; }
+
+command -v cargo >/dev/null || cannot "cargo is missing (install a stable Rust toolchain)"
+
+if [ -z "${CARGO_TARGET_DIR:-}" ]; then
+  if command -v dev-cache >/dev/null; then
+    export CARGO_TARGET_DIR="$(dev-cache)/assay-target/gate"
+  else
+    export CARGO_TARGET_DIR="$root/target"
+  fi
+fi
+export CARGO_NET_OFFLINE=true
+
+tmp=$(mktemp -d "${TMPDIR:-/dev/shm}/assay-gate.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+export TMPDIR="$tmp"
+
+run() { step="$1"; shift; echo "== $step"; "$@" || fail; }
+
+run fmt cargo fmt --all --check
+
+# Everything the offline builds need must already be fetched.
+for manifest in Cargo.toml $(find examples -name Cargo.lock -not -path '*/target/*' | sed 's/Cargo.lock$/Cargo.toml/' | sort); do
+  cargo metadata --offline --locked --format-version 1 --manifest-path "$manifest" >/dev/null 2>&1 ||
+    cannot "dependencies of $manifest are not fetched; run: cargo fetch --locked --manifest-path $manifest (needs network)"
+done
+
+run build cargo build --workspace --offline --locked
+run clippy cargo clippy --workspace --all-targets --offline --locked -- -D warnings
+run test cargo test --workspace --offline --locked
+run check-examples cargo run --quiet --offline --locked -p assay-lang -- check examples
+run fmt-examples cargo run --quiet --offline --locked -p assay-lang -- fmt --check examples
+
+# Tree-sitter grammar: needs node_modules (npm ci, which downloads), so it runs only when installed.
+ts=editors/tree-sitter-assay
+step="tree-sitter"
+if [ -d "$ts/node_modules" ]; then
+  echo "== $step"
+  (cd "$ts" && npm test) || fail
+elif git rev-parse --verify -q origin/dev >/dev/null 2>&1 &&
+     [ -n "$(git diff --name-only origin/dev -- "$ts")" ]; then
+  cannot "the grammar changed but $ts/node_modules is missing; run: (cd $ts && npm ci) (needs network)"
+else
+  echo "notice: $ts/node_modules not installed and the grammar is unchanged; skipping tree-sitter"
+fi
+
+# Secret scan of the diff against origin/dev, where a scanner exists.
+step="secret-scan"
+echo "== $step"
+scanner=""
+if command -v thane >/dev/null; then scanner=$(command -v thane); else
+  for c in "$HOME"/src/afors-labs/vaksam/.local/scanner/*/thane; do
+    [ -x "$c" ] && scanner="$c"
+  done
+fi
+if [ -z "$scanner" ]; then
+  echo "notice: no secret scanner found; skipping"
+elif ! git rev-parse --verify -q origin/dev >/dev/null 2>&1; then
+  echo "notice: no origin/dev to diff against; skipping"
+else
+  git diff --no-color --no-ext-diff -U0 origin/dev > "$tmp/diff" || fail
+  "$scanner" scan-secrets < "$tmp/diff" || fail
+fi
+
+echo "GATE GREEN"
