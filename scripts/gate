@@ -78,12 +78,18 @@ fi
 # Secret scan of the diff against origin/dev, where a scanner exists.
 step="secret-scan"
 echo "== $step"
+# Order: the build of vaksam's origin/dev, then the newest build, then a thane on PATH (last, so a
+# stale or lenient install can't weaken the scan).
 scanner=""
-if command -v thane >/dev/null; then scanner=$(command -v thane); else
-  for c in "$HOME"/src/afors-labs/vaksam/.local/scanner/*/thane; do
-    [ -x "$c" ] && scanner="$c"
-  done
+sdir="$HOME/src/afors-labs/vaksam/.local/scanner"
+sha=$(git -C "$HOME/src/afors-labs/vaksam" rev-parse origin/dev 2>/dev/null || true)
+if [ -n "$sha" ] && [ -x "$sdir/$sha/thane" ]; then scanner="$sdir/$sha/thane"
+else
+  newest=$(ls -t "$sdir"/*/thane 2>/dev/null | head -n1 || true)
+  if [ -n "$newest" ] && [ -x "$newest" ]; then scanner="$newest"
+  elif command -v thane >/dev/null; then scanner=$(command -v thane); fi
 fi
+[ -z "$scanner" ] || echo "scanner: $scanner"
 if [ -z "$scanner" ]; then
   echo "notice: no secret scanner found; skipping"
 elif ! git rev-parse --verify -q origin/dev >/dev/null 2>&1; then
