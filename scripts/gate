@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Assay gate (decision C21): every check an agent runs before a PR, as in CONTRIBUTING.md.
+# Usage: scripts/gate [path-inside-the-repo]
+# Exit 0 = green, 1 = red (last line names the step), 2 = could not run.
+# Offline only: it never downloads anything.
+set -euo pipefail
+
+start="${1:-.}"
+cd "$start" 2>/dev/null || { echo "GATE COULD NOT RUN: no such directory: $start"; exit 2; }
+root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+# A copy without .git (the self-test) is its own root.
+[ -f "$root/Cargo.toml" ] || root=$(pwd)
+cd "$root"
+
+step=""
+fail() { echo "GATE RED: $step"; exit 1; }
+cannot() { echo "GATE COULD NOT RUN: $1"; exit 2; }
+
+command -v cargo >/dev/null || cannot "cargo is missing (install a stable Rust toolchain)"
+
+if [ -z "${CARGO_TARGET_DIR:-}" ]; then
+  if command -v dev-cache >/dev/null; then
+    export CARGO_TARGET_DIR="$(dev-cache)/assay-target/gate"
+  else
+    export CARGO_TARGET_DIR="$root/target"
+  fi
+fi
+export CARGO_NET_OFFLINE=true
+
+tmp=$(mktemp -d "${TMPDIR:-/dev/shm}/assay-gate.XXXXXX") || cannot "mktemp failed in ${TMPDIR:-/dev/shm}"
+trap 'rm -rf "$tmp"' EXIT
+export TMPDIR="$tmp"
+
+run() { step="$1"; shift; echo "== $step"; "$@" || fail; }
+
+cargo fmt --version >/dev/null 2>&1 || cannot "rustfmt is missing; run: rustup component add rustfmt"
+cargo clippy --version >/dev/null 2>&1 || cannot "clippy is missing; run: rustup component add clippy"
+# The facts tests skip themselves without rust-analyzer, which would leave a green gate that checked nothing.
+rust-analyzer --version >/dev/null 2>&1 || cannot "rust-analyzer is missing; run: rustup component add rust-analyzer rust-src"
+[ -d "$(rustc --print sysroot)/lib/rustlib/src/rust/library" ] || cannot "rust-src is missing; run: rustup component add rust-src"
+
+run fmt cargo fmt --all --check
+
+# Everything the offline builds need must already be fetched. Each example is its own workspace root.
+for manifest in Cargo.toml $(find examples -name Cargo.lock -not -path '*/target/*' | sed 's/Cargo.lock$/Cargo.toml/' | sort); do
+  want="$root/$manifest"
+  got=$(cargo locate-project --workspace --offline --message-format plain --manifest-path "$manifest" 2>&1) || cannot "$manifest: $(head -n1 <<<"$got")"
+  [ "$got" = "$want" ] || cannot "$manifest is not its own workspace root (cargo says $got); add an empty [workspace] table to it"
+  cargo metadata --offline --locked --format-version 1 --manifest-path "$manifest" >/dev/null 2>"$tmp/meta.err" || {
+    if grep -qE 'no matching package|failed to download|offline' "$tmp/meta.err"; then
+      cannot "dependencies of $manifest are not fetched; run: cargo fetch --locked --manifest-path $manifest (needs network)"
+    fi
+    step="examples-manifest"; grep -m1 '^error' "$tmp/meta.err" || true; fail
+  }
+done
+
+run build cargo build --workspace --offline --locked
+run clippy cargo clippy --workspace --all-targets --offline --locked -- -D warnings
+run test cargo test --workspace --offline --locked
+run check-examples cargo run --quiet --offline --locked -p assay-lang -- check examples
+run fmt-examples cargo run --quiet --offline --locked -p assay-lang -- fmt --check examples
+
+# Tree-sitter grammar: needs node_modules (npm ci, which downloads), so it runs only when installed.
+ts=editors/tree-sitter-assay
+step="tree-sitter"
+if [ -d "$ts/node_modules" ]; then
+  echo "== $step"
+  (cd "$ts" && npm test) || fail
+elif ! git rev-parse --verify -q origin/dev >/dev/null 2>&1; then
+  echo "notice: can't tell whether the grammar changed (no origin/dev); skipping tree-sitter"
+elif base=$(git merge-base origin/dev HEAD 2>/dev/null) &&
+     [ -n "$( { git diff --name-only "$base" -- "$ts"; git ls-files -o --exclude-standard -- "$ts"; } )" ]; then
+  cannot "the grammar changed but $ts/node_modules is missing; run: (cd $ts && npm ci) (needs network)"
+else
+  echo "notice: $ts/node_modules not installed and the grammar is unchanged; skipping tree-sitter"
+fi
+
+# Secret scan of the diff against origin/dev, where a scanner exists.
+step="secret-scan"
+echo "== $step"
+# Order: the build of vaksam's origin/dev, then the newest build, then a thane on PATH (last, so a
+# stale or lenient install can't weaken the scan).
+scanner=""
+sdir="$HOME/src/afors-labs/vaksam/.local/scanner"
+sha=$(git -C "$HOME/src/afors-labs/vaksam" rev-parse origin/dev 2>/dev/null || true)
+if [ -n "$sha" ] && [ -x "$sdir/$sha/thane" ]; then scanner="$sdir/$sha/thane"
+else
+  newest=$(ls -t "$sdir"/*/thane 2>/dev/null | head -n1 || true)
+  if [ -n "$newest" ] && [ -x "$newest" ]; then scanner="$newest"
+  elif command -v thane >/dev/null; then scanner=$(command -v thane); fi
+fi
+[ -z "$scanner" ] || echo "scanner: $scanner"
+if [ -z "$scanner" ]; then
+  echo "notice: no secret scanner found; skipping"
+elif ! git rev-parse --verify -q origin/dev >/dev/null 2>&1; then
+  echo "notice: no origin/dev to diff against; skipping"
+else
+  git diff --no-color --no-ext-diff -U0 origin/dev > "$tmp/diff" || fail
+  "$scanner" scan-secrets < "$tmp/diff" || fail
+fi
+
+echo "GATE GREEN"

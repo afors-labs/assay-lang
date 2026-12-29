@@ -11,3 +11,6 @@ assay-runtime = { path = "../../../crates/assay-runtime" }
 # The emitted tests price thousands of options; run them optimised.
 [profile.test]
 opt-level = 3
+
+# Keeps this crate its own workspace root, even inside another checkout (a worktree).
+[workspace]

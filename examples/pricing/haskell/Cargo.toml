@@ -9,3 +9,6 @@ publish = false
 # Build the subject first (GHC 9.4 or later on the PATH): `./build.sh`.
 [dependencies]
 assay-runtime = { path = "../../../crates/assay-runtime" }
+
+# Keeps this crate its own workspace root, even inside another checkout (a worktree).
+[workspace]

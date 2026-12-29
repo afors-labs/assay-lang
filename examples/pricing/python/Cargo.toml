@@ -8,3 +8,6 @@ publish = false
 # src/lib.rs is generated: `assay emit rust ../options.assay --crate pricing_python --driver "python3 pricing.py"`.
 [dependencies]
 assay-runtime = { path = "../../../crates/assay-runtime" }
+
+# Keeps this crate its own workspace root, even inside another checkout (a worktree).
+[workspace]
