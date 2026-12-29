@@ -243,9 +243,38 @@ pub(crate) fn check(an: &Analysis, package: &Path, lang: &Name, entries: &[BindE
                     None,
                 );
             }
-            Ok(Some(_)) => {}
+            Ok(Some(kw)) => {
+                // A module can't implement a trait: `provides` on a component bound to one is wrong.
+                if kw == "component" && k.name == "module" {
+                    if provides(an, &pkg, &e.name.text) {
+                        push(
+                            e.kind.span,
+                            "C003",
+                            format!(
+                                "`{}` is bound to a module, which can't implement an interface: bind it with `type`, or drop its `provides`",
+                                e.name.text
+                            ),
+                            None,
+                        );
+                    }
+                }
+            }
         }
     }
+}
+
+/// Whether the component `name` of `package` (or a package under it) says `provides`.
+fn provides(an: &Analysis, package: &str, name: &str) -> bool {
+    for pkg in covered(an, package) {
+        for &id in an.package_items(pkg) {
+            if let ItemKind::Iface { kind: IfaceKind::Component, name: n, members } = &an.item(id).kind {
+                if n.text == name {
+                    return members.iter().any(|m| matches!(m, Member::Provides(_)));
+                }
+            }
+        }
+    }
+    false
 }
 
 fn kind_list(bl: &BindLang) -> String {

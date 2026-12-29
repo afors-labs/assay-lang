@@ -99,3 +99,12 @@ fn the_nearest_binding_covers_a_package() {
     assert_eq!(declared_kind(&p.an, "t", "helper"), Ok(Some("fn")));
     assert_eq!(declared_kind(&p.an, "t", "Deep"), Ok(Some("interface")));
 }
+
+#[test]
+fn a_module_bound_component_cannot_provide_an_interface() {
+    // `Square` provides `Area`: a type can, a module can't.
+    let d = check("package t\nbind t = rust(\"x\") {\n    Square = module(\"crate::square\")\n}\n");
+    assert_eq!(d, vec![("C003", "module".to_string())]);
+    // Bound to a type it is fine, and so is a module-bound component that provides nothing.
+    assert_eq!(check("package t\nbind t = rust(\"x\") {\n    Square = type(\"t::Square\")\n}\n"), vec![]);
+}

@@ -743,7 +743,8 @@ bind saleor = python("saleor") {
 A binding covers its package and every package under it (`bind saleor` binds
 `saleor::commerce` too). Each entry maps a name declared there to code; an entry naming
 something undeclared is an error (`N001`), and so is a kind that doesn't suit what it names
-(a `trait` for a record) or an argument the kind doesn't take (`C003`). Entry kinds
+(a `trait` for a record) or an argument the kind doesn't take (`C003`). A component bound with
+`module(…)` is a module, not a type, so it may not `provides` an interface (`C003`). Entry kinds
 (`function`, `trait`, `type`, `django_app`, `file`, …), what each may name and their options
 are defined by each language's binding document ([Rust](bindings/rust.md)); the root is
 relative to the project. Conformance is checked **up to equivalence**: any idiomatic shape that
@@ -752,7 +753,9 @@ variant and operation conforms, is planned (`C001`, at the `[check] unimplemente
 differs (`C004`, an error). A component or interface may carry `@unimplemented(info | warning |
 error)` after its name: its own planned findings, and those of its operations, are reported at
 that level instead of the project's, so a spec can run ahead of its code in one place and be strict
-in another. Any other value is an error (`N010`). A check that needs something planned is itself reported planned
+in another. A component bound with `module(…)` is checked as a module: the module has to exist
+(else the component is planned, `C001`), and each operation is called as a function of it
+(missing: planned; another shape: `C004`). Any other value is an error (`N010`). A check that needs something planned is itself reported planned
 (§8.7), so a spec can run ahead of its code.
 
 The binding is the **code layer**. It maps names the spec declares to code, and everything it
@@ -851,7 +854,7 @@ can't be turned off.
 | `R003` | `@allow` without `because:` |
 | `P001` | `@delivery` without `send:` and one of `receive:` or `to:` naming operations, a `to:` operation taking what the send doesn't send, or `@ordering` without `@delivery` (§5.4) |
 | `C001` | declared but not in the code yet (planned) |
-| `C003` | a `bind` entry whose kind doesn't exist in its language or doesn't suit what it names, or whose argument the kind doesn't take; a binding language that doesn't exist |
+| `C003` | a `bind` entry whose kind doesn't exist in its language or doesn't suit what it names, or whose argument the kind doesn't take; a `module(…)` component that `provides`; a binding language that doesn't exist |
 | `C004` | the code has it, in a shape the tests can't use: a field of another type, an operation taking or returning something else, a component or record with fields the spec doesn't declare, an external requiring operations it doesn't declare |
 | `C005` | the code has more than the spec declares (an enum's other variants): a coverage note |
 
