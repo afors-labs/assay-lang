@@ -4,14 +4,34 @@
 
 use super::*;
 
+/// The value of a flag: the next argument, which isn't another flag.
+fn value<'a>(it: &mut impl Iterator<Item = &'a String>, flag: &str, what: &str) -> Result<String, ExitCode> {
+    match it.next() {
+        Some(v) if !v.starts_with("--") => Ok(v.clone()),
+        _ => {
+            eprintln!("{flag} needs a {what}\n{USAGE}");
+            Err(ExitCode::from(2))
+        }
+    }
+}
+
+macro_rules! try_exit {
+    ($e:expr) => {
+        match $e {
+            Ok(v) => v,
+            Err(code) => return code,
+        }
+    };
+}
+
 pub fn draft(args: &[String]) -> ExitCode {
     let (mut from, mut package, mut out, mut force) = (None, None, None, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--from-code" => from = it.next().cloned(),
-            "--package" => package = it.next().cloned(),
-            "--out" => out = it.next().cloned(),
+            "--from-code" => from = Some(try_exit!(value(&mut it, "--from-code", "DIR"))),
+            "--package" => package = Some(try_exit!(value(&mut it, "--package", "NAME"))),
+            "--out" => out = Some(try_exit!(value(&mut it, "--out", "FILE"))),
             "--force" => force = true,
             other => {
                 eprintln!("unknown argument {other}\n{USAGE}");
@@ -69,9 +89,13 @@ pub fn draft(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
     match out {
-        Some(f) => match std::fs::write(&f, text) {
+        Some(f) => match write_out(&f, &text, force) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
+            Err(WriteError::Exists) => {
+                eprintln!("{f} exists: `assay draft` never edits a spec in place (--force writes a new draft over it)");
+                ExitCode::from(1)
+            }
+            Err(WriteError::Io(e)) => {
                 eprintln!("{f}: {e}");
                 ExitCode::from(2)
             }
@@ -81,6 +105,35 @@ pub fn draft(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
     }
+}
+
+enum WriteError {
+    Exists,
+    Io(std::io::Error),
+}
+
+/// Writes the draft. The early check in [`draft`] fails fast, but a rust-analyzer run lies between
+/// it and here: without `--force` the file is created only if it is still absent, and with it
+/// the draft goes to a temporary file beside the target and is renamed, so a failed run never
+/// leaves half a draft.
+fn write_out(f: &str, text: &str, force: bool) -> Result<(), WriteError> {
+    use std::io::Write;
+    if !force {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(f).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                WriteError::Exists
+            } else {
+                WriteError::Io(e)
+            }
+        })?;
+        return file.write_all(text.as_bytes()).map_err(WriteError::Io);
+    }
+    let tmp = format!("{f}.draft-{}", std::process::id());
+    let done = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, f));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done.map_err(WriteError::Io)
 }
 
 /// The crate folder: `dir` itself, or with `--package` the member of it with that name.
@@ -205,7 +258,34 @@ pub(crate) fn claims(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::claims;
+    use super::{claims, write_out, WriteError};
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let base = std::env::var_os("CARGO_TARGET_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let d = base.join("draft-unit").join(name);
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_file_that_appeared_meanwhile_is_not_overwritten_without_force() {
+        let d = scratch("race");
+        let f = d.join("a.assay");
+        std::fs::write(&f, "// mine\n").unwrap();
+        let f = f.to_str().unwrap();
+        assert!(matches!(write_out(f, "// draft\n", false), Err(WriteError::Exists)));
+        assert_eq!(std::fs::read_to_string(f).unwrap(), "// mine\n");
+        // With --force it is replaced, through a temporary file that doesn't stay.
+        assert!(write_out(f, "// draft\n", true).is_ok());
+        assert_eq!(std::fs::read_to_string(f).unwrap(), "// draft\n");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        // A missing file is created.
+        let g = d.join("b.assay");
+        assert!(write_out(g.to_str().unwrap(), "x", false).is_ok());
+    }
 
     #[test]
     fn a_draft_that_only_declares_claims_nothing() {

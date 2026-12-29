@@ -218,11 +218,6 @@ fn the_flags() {
     let ok = assay(&dir, &["draft", "--from-code", "ws/planted", "--out", "a.assay"]);
     assert!(ok.status.success(), "{}", text(&ok));
     let first = std::fs::read_to_string(dir.join("a.assay")).unwrap();
-    std::fs::write(dir.join("a.assay"), "// mine\n").unwrap();
-    let refused = assay(&dir, &["draft", "--from-code", "ws/planted", "--out", "a.assay"]);
-    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
-    assert!(text(&refused).contains("never edits a spec in place"), "{}", text(&refused));
-    assert_eq!(std::fs::read_to_string(dir.join("a.assay")).unwrap(), "// mine\n");
     // --force writes a new draft over it.
     let forced = assay(&dir, &["draft", "--from-code", "ws/planted", "--out", "a.assay", "--force"]);
     assert!(forced.status.success(), "{}", text(&forced));
@@ -231,12 +226,6 @@ fn the_flags() {
     let by_package = assay(&dir, &["draft", "--from-code", "ws", "--package", "planted"]);
     assert!(by_package.status.success(), "{}", text(&by_package));
     assert!(String::from_utf8_lossy(&by_package.stdout).contains("bind planted = rust(\"ws/planted\")"));
-    let no_package = assay(&dir, &["draft", "--from-code", "ws"]);
-    assert_eq!(no_package.status.code(), Some(2));
-    assert!(text(&no_package).contains("--package NAME (found: planted)"), "{}", text(&no_package));
-    let wrong = assay(&dir, &["draft", "--from-code", "ws", "--package", "other"]);
-    assert_eq!(wrong.status.code(), Some(2));
-    assert!(text(&wrong).contains("no package named other"), "{}", text(&wrong));
 }
 
 #[test]
@@ -251,4 +240,36 @@ fn bad_arguments_are_refused() {
     let missing = assay(&dir, &["draft", "--from-code", "nowhere"]);
     assert_eq!(missing.status.code(), Some(2));
     assert!(text(&missing).contains("no such directory"), "{}", text(&missing));
+    // The refusals come before rust-analyzer is asked for anything, so they run without it.
+    let ws = scratch("args-ws");
+    std::fs::create_dir_all(ws.join("ws/member/src")).unwrap();
+    std::fs::write(ws.join("ws/member/Cargo.toml"), "[package]\nname = \"member\"\nversion = \"0.0.0\"\n").unwrap();
+    std::fs::write(ws.join("a.assay"), "// mine\n").unwrap();
+    let refused = assay(&ws, &["draft", "--from-code", "ws/member", "--out", "a.assay"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
+    assert!(text(&refused).contains("never edits a spec in place"), "{}", text(&refused));
+    assert_eq!(std::fs::read_to_string(ws.join("a.assay")).unwrap(), "// mine\n");
+    let no_package = assay(&ws, &["draft", "--from-code", "ws"]);
+    assert_eq!(no_package.status.code(), Some(2));
+    assert!(text(&no_package).contains("--package NAME (found: member)"), "{}", text(&no_package));
+    let wrong = assay(&ws, &["draft", "--from-code", "ws", "--package", "other"]);
+    assert_eq!(wrong.status.code(), Some(2));
+    assert!(text(&wrong).contains("no package named other"), "{}", text(&wrong));
+}
+
+#[test]
+fn a_flag_without_its_value_is_refused() {
+    let dir = scratch("values");
+    for (args, what) in [
+        (vec!["draft", "--from-code", ".", "--out"], "--out needs a FILE"),
+        (vec!["draft", "--from-code", ".", "--package"], "--package needs a NAME"),
+        (vec!["draft", "--from-code"], "--from-code needs a DIR"),
+        (vec!["draft", "--from-code", "--out", "x"], "--from-code needs a DIR"),
+        (vec!["draft", "--from-code", ".", "--out", "--force"], "--out needs a FILE"),
+    ] {
+        let o = assay(&dir, &args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", text(&o));
+        assert!(text(&o).contains(what), "{args:?}: {}", text(&o));
+    }
+    assert!(!dir.join("x").exists());
 }
