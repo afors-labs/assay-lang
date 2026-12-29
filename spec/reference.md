@@ -207,7 +207,7 @@ operation's), reported like any other (§8.7). `await` needs no listing: `async 
   | In the spec | In the code | Result |
   |---|---|---|
   | declared | yes | conforms |
-  | declared | no | **planned** (`C001`), reported at the `[check] unimplemented` level |
+  | declared | no | **planned** (`C001`), reported at the `[check] unimplemented` level, or the item's own `@unimplemented` (§13) |
   | not declared | either | an error in the spec itself (`N001`, `N005`) |
 
   Vaguer plans go in a `sketch`, which never needs code.
@@ -752,8 +752,8 @@ variant and operation conforms, is planned (`C001`, at the `[check] unimplemente
 differs (`C004`, an error). A component or interface may carry `@unimplemented(info | warning |
 error)` after its name: its own planned findings, and those of its operations, are reported at
 that level instead of the project's, so a spec can run ahead of its code in one place and be strict
-in another. Any other value is an error (`N010`). A check that needs something planned is itself reported planned
-(§8.7), so a spec can run ahead of its code.
+in another. Any other value is an error (`N010`). A check that needs something planned is itself
+reported planned (§8.7), so a spec can run ahead of its code.
 
 The binding is the **code layer**. It maps names the spec declares to code, and everything it
 reads from the code (tables, columns, functions, imports) is used to check conformance, never
@@ -766,16 +766,29 @@ a line in `assay test`'s summary). Each type, trait and function of the code is 
 tests run it and `effects` lines follow calls into it) or **not covered** (neither). What isn't
 covered is listed with the effects it has, since those are what the spec can't see; it is a
 report, never an error (§1). Names the spec declares that no code has are listed as planned.
-Each part carries its declared visibility (`pub`, `pub(crate)`, or private; the JSON field
-`visibility` is `public`, `crate` or `private`), and what isn't covered is listed `pub` first. A
-`pub(super)` or `pub(in …)` item counts as `pub(crate)`; a method of a trait, or of a trait
-implementation, has the trait's or type's visibility.
+Each part carries its **effective** visibility: how far code outside the crate can name it
+(`pub`, `pub(crate)`, or private; the JSON field `visibility` is `public`, `crate` or `private`),
+and what isn't covered is listed `pub` first. It is worked out from the code's module tree, from
+`lib.rs`:
+
+- An item is narrowed to its least visible enclosing `mod`: `pub fn helper()` in a private
+  `mod internal` is `pub(crate)`. An inherent method is narrowed to its type's visibility.
+- A `pub use` that is itself reachable from outside widens what it names back up to the item's
+  own declared visibility; `pub use m::*` does so for each `pub` item directly in `m`.
+- A method of a trait has the trait's visibility. A method of a trait implementation has the
+  narrower of the trait's and the type's, for a trait of the same crate. Methods that implement
+  another crate's trait (`Display::fmt`, `From::from`, `Default::default`, `Drop::drop`) are
+  private: they are covered when their type is. Types and traits are matched by their full path,
+  not by name.
+- A `pub(super)` or `pub(in …)` item counts as `pub(crate)`.
+- A crate with no library, and anything in `main.rs` or `src/bin/`, has no public items: what is
+  `pub` there counts as `pub(crate)`.
 
 **The coverage gate.** `assay coverage --min PERCENT` (or `[check] coverage_min` in `assay.toml`;
 the command line wins, and of several projects the strictest applies) exits 1 when less than
 PERCENT of the `pub` types, traits and functions are covered or reached, and lists the `pub` ones
-that are not. Private and `pub(crate)` code never counts toward the percentage, covered or not;
-code with no `pub` items is 100%. Without a minimum, coverage is a report only.
+that are not. "`pub`" means effective visibility, above. Private and `pub(crate)` code never
+counts toward the percentage, covered or not; code with no `pub` items is 100%. Without a minimum, coverage is a report only.
 
 ## 14. Standard vocabulary (`std`)
 
@@ -818,7 +831,7 @@ can't be turned off.
 | `N007` | an attribute after something it doesn't describe (`@calls` after a view's name, `@entry` after a `fn`) |
 | `N008` | a link that doesn't supply a param of the view it opens |
 | `N009` | a form (an action) that doesn't fill an input its operation requires |
-| `N010` | `@unimplemented` without exactly one level: `info`, `warning` or `error` |
+| `N010` | An attribute's argument isn't one of its `values` (§14); `@unimplemented` also takes exactly one level: `info`, `warning` or `error` |
 | `T001` / `T002` | type mismatch / record construction missing a field |
 | `U001` / `U002` / `U003` | incompatible units / non-dimensionless argument / wrong result unit |
 | `L001` | `f64` comparison without a tolerance |

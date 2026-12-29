@@ -652,8 +652,9 @@ name = "unimplemented"
 on = ["component", "interface"]
 signature = "@unimplemented(info | warning | error)"
 summary = "How `assay conform` reports this item, and its fields, variants and operations, when the code doesn't have them yet (`C001`). It overrides `[check] unimplemented` in `assay.toml` for this item only: `error` for a part of the spec the code must already have, `info` for one that's still planned."
+values = ["info", "warning", "error"]
 example = "component Payments @unimplemented(error) { provides Charges }"
-ref = "§5.2"
+ref = "§5.2, §13"
 
 # ============================================================ effects
 

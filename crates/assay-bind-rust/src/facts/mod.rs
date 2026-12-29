@@ -12,14 +12,18 @@
 //!   the end of the statement (for `match` and `if let`, after the whole of it).
 //! - A **db.transaction** scope is a closure passed to a client's `transaction(…)`, or a `let`
 //!   bound transaction until its `commit()`, `rollback()` or the end of the block.
+//! - A part's **visibility** is effective: how far code outside the crate can name it. Each
+//!   item is narrowed to its least visible enclosing `mod` (and a method to its type), then
+//!   widened again by a `pub use` that can itself be reached. See [`tree`].
 //! - An **executor** scope is an `async fn` body, `async` block or closure, less any closure it
 //!   hands to `spawn_blocking`, `block_in_place` or a thread.
 
 pub mod effects;
 pub mod scip;
 pub mod syntax;
+mod tree;
 
-use assay_facts::{CodeItem, CodeKind, Facts, Function, Loc, Ref, Scope, Use, Visibility};
+use assay_facts::{CodeItem, CodeKind, Facts, Function, Loc, Ref, Scope, Use};
 use std::path::Path;
 use syntax::Pos;
 
@@ -29,26 +33,28 @@ pub fn extract(dir: &Path, package: &str) -> Result<Facts, String> {
     let docs = scip::decode(&index)?;
     let package = package.replace('-', "_");
     let mut facts = Facts { language: "rust".into(), package: package.clone(), ..Facts::default() };
-    let mut inherit: Vec<String> = Vec::new();
+    let mut tree = tree::Tree::default();
     for d in &docs {
         if !in_scope(&d.path) {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(dir.join(&d.path)) else { continue };
         let syn = syntax::read(&text).map_err(|e| format!("{}: {e}", d.path))?;
-        document(d, &syn, &package, &mut facts, &mut inherit);
+        document(d, &syn, &package, &mut facts, &mut tree);
     }
-    // A trait's methods, and a trait implementation's, are as visible as the trait or the type.
-    let seen: std::collections::HashSet<&str> = inherit.iter().map(String::as_str).collect();
-    let owners: Vec<(String, String, Visibility)> =
-        facts.items.iter().map(|i| (i.name.clone(), i.module.clone(), i.visibility)).collect();
-    for f in facts.functions.iter_mut().filter(|f| seen.contains(f.id.as_str())) {
-        let Some(o) = f.owner.as_deref() else { continue };
-        let own =
-            owners.iter().find(|(n, m, _)| n == o && *m == f.module).or_else(|| owners.iter().find(|(n, ..)| n == o));
-        f.visibility = own.map(|&(.., v)| v).unwrap_or_default();
-    }
+    tree.resolve(&mut facts, has_lib(dir));
     Ok(facts)
+}
+
+/// Whether the crate has a library, so that it has public items at all.
+fn has_lib(dir: &Path) -> bool {
+    dir.join("src/lib.rs").is_file()
+        || std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|t| t.lines().any(|l| l.trim() == "[lib]"))
+}
+
+/// A binary's own source: nothing in it is public API.
+fn is_bin(path: &str) -> bool {
+    path == "src/main.rs" || path.starts_with("src/bin/")
 }
 
 /// The crate's own source, not its tests, benches or examples, nor path dependencies.
@@ -76,9 +82,10 @@ fn innermost(fns: &[Reading], p: Pos) -> Option<usize> {
     fns.iter().enumerate().filter(|(_, r)| within(p, r.range)).max_by_key(|(_, r)| r.range.0).map(|(i, _)| i)
 }
 
-fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut Facts, inherit: &mut Vec<String>) {
+fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut Facts, tree: &mut tree::Tree) {
     let loc = |p: Pos| Loc { file: d.path.clone(), line: p.0 + 1, col: p.1 + 1 };
     let in_test = |p: Pos| syn.tests.iter().any(|&r| within(p, r));
+    tree.document(d, syn, is_bin(&d.path));
     // Functions, and the ranges they cover.
     let mut fns: Vec<Reading> = Vec::new();
     for o in d.occurrences.iter().filter(|o| o.definition) {
@@ -107,8 +114,11 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
                 uses: Vec::new(),
                 scopes: Vec::new(),
             };
-            if syn.inherits.contains(&o.start) {
-                inherit.push(f.id.clone());
+            if let Some((_, owner)) = syn.owners.iter().find(|(p, _)| *p == o.start) {
+                tree.link(d, &f.id, owner);
+            }
+            if is_bin(&d.path) {
+                tree.bin.insert(f.id.clone());
             }
             fns.push(Reading { f, range, refs: Vec::new(), uses: Vec::new() });
         } else if matches!(sym.descs.last(), Some(scip::Desc::Type(n)) if n != "impl")
@@ -126,6 +136,9 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
                 at: loc(o.start),
                 visibility: syn.vis.iter().find(|&&(p, _)| p == o.start).map(|&(_, v)| v).unwrap_or_default(),
             });
+            if is_bin(&d.path) {
+                tree.bin.insert(o.symbol.clone());
+            }
         }
     }
     // What each function refers to, and the effects it has itself.
