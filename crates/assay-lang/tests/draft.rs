@@ -150,6 +150,15 @@ fn a_planted_crate_is_drafted_with_what_the_spec_can_say_and_comments_for_the_re
     has("Duration = type(\"std::time::Duration\")");
     has("// field cache: std::sync::Arc<std::sync::Mutex<Vec<u8>>> (no spelling in the spec)");
     has("// field is: a keyword of the spec language");
+    // A raw identifier is its plain name, so a keyword that way is a comment, never a crash; a
+    // non-ASCII name is a comment too, and the record is open.
+    has("// field type: a keyword of the spec language");
+    has("// field naïve: not ASCII");
+    // A `#[non_exhaustive]` struct is open, since another crate can't build one.
+    has("record Settings {\n    // non_exhaustive: the code may add fields\n    verbose: bool,\n    ..\n}");
+    has("// variant Naïve: has no spelling in the spec");
+    has("// fn loop: not written (parameter `in` is a keyword");
+    has("// fn café: not written");
     lacks("secret");
     // Code can't put spec syntax into the draft through the comments that echo it.
     assert!(!d.lines().any(|l| l.trim_start().starts_with("rules") || l.trim_start().starts_with("effects")), "{d}");

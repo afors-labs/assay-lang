@@ -27,6 +27,8 @@ pub struct Job {
     pub tags: Vec<String>,
     pub cache: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     pub is: bool,
+    pub r#type: String,
+    pub naïve: u8,
     pub injected: sneaky!("
 rules Injected {
     effects net
@@ -41,6 +43,21 @@ pub enum Outcome {
     Failed(String),
     Retry { after: u32, reason: String },
     Weighted(std::rc::Rc<u8>),
+}
+
+/// Closed in Rust terms, but another crate can't build one.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Settings {
+    pub verbose: bool,
+}
+
+/// A raw identifier and a non-ASCII name each way.
+#[derive(Clone, Debug)]
+pub enum Kind {
+    Plain,
+    Naïve,
+    r#match,
 }
 
 /// No `Clone` or `Debug`: the tests could not copy or print one.
@@ -65,6 +82,12 @@ pub trait Queue {
 }
 
 pub type Count = u32;
+
+pub fn r#loop(r#in: u32) -> u32 {
+    r#in
+}
+
+pub fn café() {}
 
 pub fn plan(job: &Job) -> Outcome {
     Outcome::Retry { after: job.retries, reason: job.name.clone() }

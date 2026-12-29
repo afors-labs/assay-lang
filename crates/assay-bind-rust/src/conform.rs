@@ -227,6 +227,7 @@ fn type_probes(w: &mut W, t: &TypeDef) {
             let mut arms = Vec::new();
             for v in variants {
                 let vn = &v.name;
+                let rv = ident(vn);
                 if !v.fields.is_empty() {
                     let fs: Option<Vec<(String, String)>> =
                         v.fields.iter().map(|f| Some((ident(&f.name), w.ty(&f.ty)?))).collect();
@@ -234,23 +235,23 @@ fn type_probes(w: &mut W, t: &TypeDef) {
                     let ps = fs.iter().map(|(f, t)| format!("{f}: {t}")).collect::<Vec<_>>().join(", ");
                     let init = fs.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(", ");
                     w.probe(q, Some(vn), ProbeKind::Variant, |p| {
-                        format!("fn {p}({ps}) -> {name} {{\n    {name}::{vn} {{ {init} }}\n}}")
+                        format!("fn {p}({ps}) -> {name} {{\n    {name}::{rv} {{ {init} }}\n}}")
                     });
-                    arms.push(format!("{name}::{vn} {{ .. }} => {{}}"));
+                    arms.push(format!("{name}::{rv} {{ .. }} => {{}}"));
                 } else if !v.values.is_empty() {
                     let ts: Option<Vec<String>> = v.values.iter().map(|t| w.ty(t)).collect();
                     let Some(ts) = ts else { continue };
                     let ps = ts.iter().enumerate().map(|(i, t)| format!("a{i}: {t}")).collect::<Vec<_>>().join(", ");
                     let args = (0..ts.len()).map(|i| format!("a{i}")).collect::<Vec<_>>().join(", ");
                     w.probe(q, Some(vn), ProbeKind::Variant, |p| {
-                        format!("fn {p}({ps}) -> {name} {{\n    {name}::{vn}({args})\n}}")
+                        format!("fn {p}({ps}) -> {name} {{\n    {name}::{rv}({args})\n}}")
                     });
-                    arms.push(format!("{name}::{vn}(..) => {{}}"));
+                    arms.push(format!("{name}::{rv}(..) => {{}}"));
                 } else {
                     w.probe(q, Some(vn), ProbeKind::Variant, |p| {
-                        format!("fn {p}() -> {name} {{\n    {name}::{vn}\n}}")
+                        format!("fn {p}() -> {name} {{\n    {name}::{rv}\n}}")
                     });
-                    arms.push(format!("{name}::{vn} => {{}}"));
+                    arms.push(format!("{name}::{rv} => {{}}"));
                 }
             }
             if arms.len() == variants.len() && !arms.is_empty() {

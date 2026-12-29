@@ -85,6 +85,29 @@ const KEYWORDS: &[&str] = &[
     "false",
 ];
 
+/// A Rust name as the spec would spell it: without the `r#` of a raw identifier.
+trait Plain {
+    fn plain(&self) -> String;
+}
+
+impl Plain for syn::Ident {
+    fn plain(&self) -> String {
+        syn::ext::IdentExt::unraw(self).to_string()
+    }
+}
+
+/// Why the spec language can't write a name, if it can't: it is one of its keywords, or not ASCII
+/// (its lexer reads ASCII names only).
+fn unwritable(name: &str) -> Option<&'static str> {
+    if KEYWORDS.contains(&name) {
+        Some("a keyword of the spec language")
+    } else if !name.is_ascii() {
+        Some("not ASCII, which the spec language's names must be")
+    } else {
+        None
+    }
+}
+
 /// Names of the spec's own types: a Rust name that is one would be read as the built-in.
 const BUILTINS: &[&str] = &[
     "bool",
@@ -168,7 +191,7 @@ fn inline(
             if hidden(&m.attrs) {
                 continue;
             }
-            let name = m.ident.to_string();
+            let name = m.ident.plain();
             let mut child = path.clone();
             child.push(name.clone());
             let child_public = public && matches!(m.vis, syn::Visibility::Public(_));
@@ -317,7 +340,7 @@ impl<'a> Draft<'a> {
                 if let syn::Item::Impl(i) = item {
                     if let (Some((_, t, _)), syn::Type::Path(p)) = (&i.trait_, &*i.self_ty) {
                         if let (Some(t), Some(s)) = (t.segments.last(), p.path.segments.last()) {
-                            self.impls.insert((t.ident.to_string(), s.ident.to_string()));
+                            self.impls.insert((t.ident.plain(), s.ident.plain()));
                         }
                     }
                 }
@@ -390,6 +413,9 @@ impl<'a> Draft<'a> {
             if fns.is_empty() {
                 continue;
             }
+            if m.path.iter().any(|p| !p.is_ascii()) {
+                continue;
+            }
             let base = match m.path.last() {
                 Some(l) => pascal(l),
                 None => pascal(&self.krate),
@@ -407,7 +433,7 @@ impl<'a> Draft<'a> {
     fn glob_exports(&mut self, tree: &syn::UseTree, prefix: &mut Vec<String>) {
         match tree {
             syn::UseTree::Path(p) => {
-                prefix.push(p.ident.to_string());
+                prefix.push(p.ident.plain());
                 self.glob_exports(&p.tree, prefix);
                 prefix.pop();
             }
@@ -436,7 +462,7 @@ impl<'a> Draft<'a> {
             spec: String::new(),
             at_root: false,
             plan,
-            comment_only: None,
+            comment_only: (!name.is_ascii()).then(|| "its name isn't ASCII".to_string()),
         };
         let mut path = m.path.clone();
         let reachable = |this: &Self, name: &str, public: bool| {
@@ -452,7 +478,7 @@ impl<'a> Draft<'a> {
         };
         match item {
             syn::Item::Struct(s) if is_pub(&s.vis) && !hidden(&s.attrs) => {
-                let name = s.ident.to_string();
+                let name = s.ident.plain();
                 if !reachable(self, &name, true) {
                     return;
                 }
@@ -472,7 +498,7 @@ impl<'a> Draft<'a> {
                 self.entries.push(e);
             }
             syn::Item::Enum(en) if is_pub(&en.vis) && !hidden(&en.attrs) => {
-                let name = en.ident.to_string();
+                let name = en.ident.plain();
                 if !reachable(self, &name, true) {
                     return;
                 }
@@ -487,7 +513,7 @@ impl<'a> Draft<'a> {
                 self.entries.push(e);
             }
             syn::Item::Type(t) if is_pub(&t.vis) && !hidden(&t.attrs) => {
-                let name = t.ident.to_string();
+                let name = t.ident.plain();
                 if !reachable(self, &name, true) {
                     return;
                 }
@@ -498,7 +524,7 @@ impl<'a> Draft<'a> {
                 self.entries.push(e);
             }
             syn::Item::Trait(t) if is_pub(&t.vis) && !hidden(&t.attrs) => {
-                let name = t.ident.to_string();
+                let name = t.ident.plain();
                 if !reachable(self, &name, true) {
                     return;
                 }
@@ -518,7 +544,7 @@ impl<'a> Draft<'a> {
         for a in attrs.iter().filter(|a| a.path().is_ident("derive")) {
             let _ = a.parse_nested_meta(|m| {
                 if let Some(i) = m.path.segments.last() {
-                    derived.insert(i.ident.to_string());
+                    derived.insert(i.ident.plain());
                 }
                 Ok(())
             });
@@ -545,13 +571,13 @@ impl<'a> Draft<'a> {
     fn use_tree(&self, t: &syn::UseTree, prefix: &mut Vec<String>, module: &[String], out: &mut Uses) {
         match t {
             syn::UseTree::Path(p) => {
-                prefix.push(p.ident.to_string());
+                prefix.push(p.ident.plain());
                 self.use_tree(&p.tree, prefix, module, out);
                 prefix.pop();
             }
             syn::UseTree::Name(n) => {
                 let mut p = prefix.clone();
-                p.push(n.ident.to_string());
+                p.push(n.ident.plain());
                 if n.ident == "self" {
                     p.pop();
                 }
@@ -561,7 +587,7 @@ impl<'a> Draft<'a> {
             }
             syn::UseTree::Rename(r) => {
                 let mut p = prefix.clone();
-                p.push(r.ident.to_string());
+                p.push(r.ident.plain());
                 out.insert(r.rename.to_string(), self.absolute(&p, module));
             }
             syn::UseTree::Group(g) => {
@@ -614,7 +640,7 @@ impl<'a> Draft<'a> {
         if path.segments.iter().any(|s| !matches!(s.arguments, syn::PathArguments::None)) {
             return None;
         }
-        let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+        let segs: Vec<String> = path.segments.iter().map(|s| s.ident.plain()).collect();
         let full: Vec<String> = if segs.len() == 1 {
             let mut here = module.to_vec();
             here.push(segs[0].clone());
@@ -658,7 +684,7 @@ impl<'a> Draft<'a> {
             }
             syn::Type::Path(p) if p.qself.is_none() => {
                 let last = p.path.segments.last()?;
-                let name = last.ident.to_string();
+                let name = last.ident.plain();
                 let args: Vec<&syn::Type> = match &last.arguments {
                     syn::PathArguments::None => Vec::new(),
                     syn::PathArguments::AngleBracketed(a) => {
@@ -777,9 +803,9 @@ impl<'a> Draft<'a> {
         if has_generics(&sig.generics) {
             return Err(format!("generic: {}", generics_note(&sig.generics)));
         }
-        let name = sig.ident.to_string();
-        if KEYWORDS.contains(&name.as_str()) {
-            return Err(format!("`{name}` is a keyword of the spec language"));
+        let name = sig.ident.plain();
+        if let Some(why) = unwritable(&name) {
+            return Err(format!("`{name}` is {why}"));
         }
         let mut params = Vec::new();
         for a in &sig.inputs {
@@ -791,11 +817,11 @@ impl<'a> Draft<'a> {
                 }
                 syn::FnArg::Typed(t) => {
                     let pname = match &*t.pat {
-                        syn::Pat::Ident(i) => i.ident.to_string(),
+                        syn::Pat::Ident(i) => i.ident.plain(),
                         _ => return Err("a parameter is a pattern".into()),
                     };
-                    if KEYWORDS.contains(&pname.as_str()) {
-                        return Err(format!("parameter `{pname}` is a keyword of the spec language"));
+                    if let Some(why) = unwritable(&pname) {
+                        return Err(format!("parameter `{pname}` is {why}"));
                     }
                     match self.param(&t.ty, c) {
                         Some(s) => params.push(format!("{pname}: {s}")),
@@ -921,16 +947,22 @@ impl<'a> Draft<'a> {
                 let sc = Scope { module: &module, uses: &uses, generics: &generics };
                 let mut lines: Vec<String> = Vec::new();
                 let mut open = false;
+                // Outside the crate nobody can build it with a struct expression, however many
+                // of its fields are public: the tests don't either (an open record).
+                if s.attrs.iter().any(|a| a.path().is_ident("non_exhaustive")) {
+                    lines.push("// non_exhaustive: the code may add fields".into());
+                    open = true;
+                }
                 if let syn::Fields::Named(f) = &s.fields {
                     for fl in &f.named {
                         let Some(id) = &fl.ident else { continue };
-                        let fname = id.to_string();
+                        let fname = id.plain();
                         if !is_pub(&fl.vis) {
                             open = true;
                             continue;
                         }
-                        if KEYWORDS.contains(&fname.as_str()) {
-                            lines.push(format!("// field {fname}: a keyword of the spec language"));
+                        if let Some(why) = unwritable(&fname) {
+                            lines.push(format!("// field {fname}: {why}"));
                             open = true;
                             continue;
                         }
@@ -956,26 +988,28 @@ impl<'a> Draft<'a> {
                 let sc = Scope { module: &module, uses: &uses, generics: &generics };
                 let mut lines: Vec<String> = Vec::new();
                 for v in &en.variants {
-                    let vname = v.ident.to_string();
-                    let spelled: Option<String> = match &v.fields {
-                        syn::Fields::Unit => Some(vname.clone()),
-                        syn::Fields::Unnamed(u) => {
-                            let ts: Option<Vec<String>> = u.unnamed.iter().map(|f| self.ty(&f.ty, &sc)).collect();
-                            ts.map(|ts| format!("{vname}({})", ts.join(", ")))
-                        }
-                        syn::Fields::Named(nf) => {
-                            let fs: Option<Vec<String>> = nf
-                                .named
-                                .iter()
-                                .map(|f| {
-                                    let n = f.ident.as_ref()?.to_string();
-                                    if KEYWORDS.contains(&n.as_str()) {
-                                        return None;
-                                    }
-                                    Some(format!("{n}: {}", self.ty(&f.ty, &sc)?))
-                                })
-                                .collect();
-                            fs.map(|fs| format!("{vname} {{ {} }}", fs.join(", ")))
+                    let vname = v.ident.plain();
+                    let spelled: Option<String> = if unwritable(&vname).is_some() {
+                        None
+                    } else {
+                        match &v.fields {
+                            syn::Fields::Unit => Some(vname.clone()),
+                            syn::Fields::Unnamed(u) => {
+                                let ts: Option<Vec<String>> = u.unnamed.iter().map(|f| self.ty(&f.ty, &sc)).collect();
+                                ts.map(|ts| format!("{vname}({})", ts.join(", ")))
+                            }
+                            syn::Fields::Named(nf) => {
+                                let fs: Option<Vec<String>> = nf
+                                    .named
+                                    .iter()
+                                    .map(|f| {
+                                        let n = f.ident.as_ref()?.plain();
+                                        unwritable(&n).is_none().then_some(())?;
+                                        Some(format!("{n}: {}", self.ty(&f.ty, &sc)?))
+                                    })
+                                    .collect();
+                                fs.map(|fs| format!("{vname} {{ {} }}", fs.join(", ")))
+                            }
                         }
                     };
                     match spelled {
@@ -993,7 +1027,7 @@ impl<'a> Draft<'a> {
                 bind_kind = "trait";
                 for g in &t.generics.params {
                     if let syn::GenericParam::Type(tp) = g {
-                        generics.insert(tp.ident.to_string());
+                        generics.insert(tp.ident.plain());
                     }
                 }
                 let sc = Scope { module: &module, uses: &uses, generics: &generics };
@@ -1004,7 +1038,7 @@ impl<'a> Draft<'a> {
                 for ti in &t.items {
                     match ti {
                         syn::TraitItem::Fn(f) => {
-                            let mname = f.sig.ident.to_string();
+                            let mname = f.sig.ident.plain();
                             match self.op(&f.sig, &sc) {
                                 Ok(sig) => {
                                     if let Some(e) = self.trait_effects(&name, &mname, &module) {
@@ -1066,7 +1100,7 @@ impl<'a> Draft<'a> {
         for f in fns {
             let generics: HashSet<String> = HashSet::new();
             let sc = Scope { module: &module, uses: &uses, generics: &generics };
-            let fname = f.sig.ident.to_string();
+            let fname = f.sig.ident.plain();
             match self.op(&f.sig, &sc) {
                 Ok(sig) => {
                     if let Some(e) = self.effects_line(&module, &fname) {
@@ -1098,12 +1132,12 @@ struct Scope<'s> {
 
 fn declared_name(item: &syn::Item) -> Option<String> {
     Some(match item {
-        syn::Item::Struct(s) => s.ident.to_string(),
-        syn::Item::Enum(e) => e.ident.to_string(),
-        syn::Item::Type(t) => t.ident.to_string(),
-        syn::Item::Trait(t) => t.ident.to_string(),
-        syn::Item::Fn(f) => f.sig.ident.to_string(),
-        syn::Item::Union(u) => u.ident.to_string(),
+        syn::Item::Struct(s) => s.ident.plain(),
+        syn::Item::Enum(e) => e.ident.plain(),
+        syn::Item::Type(t) => t.ident.plain(),
+        syn::Item::Trait(t) => t.ident.plain(),
+        syn::Item::Fn(f) => f.sig.ident.plain(),
+        syn::Item::Union(u) => u.ident.plain(),
         _ => return None,
     })
 }
@@ -1159,7 +1193,7 @@ fn to_tokens<T: quote::ToTokens>(t: &T) -> TokenStream {
 
 /// The item's head for a comment: `pub struct Name`.
 fn rust_item_head(id: &syn::Ident) -> String {
-    id.to_string()
+    id.plain()
 }
 
 fn rust(t: &syn::Type) -> String {
