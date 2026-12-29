@@ -1074,7 +1074,7 @@ impl<'a> Draft<'a> {
                 Err(why) => lines.push(format!("// fn {fname}: not written ({why})")),
             }
         }
-        let mut path = vec![self.krate.clone()];
+        let mut path = vec!["crate".to_string()];
         path.extend(module.iter().cloned());
         binds.push(format!("{name} = module(\"{}\")", path.join("::")));
         let mut out = format!("component {name} {{\n");

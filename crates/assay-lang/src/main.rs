@@ -650,6 +650,9 @@ impl Lowered {
                 if let (Some(path), "trait" | "type" | "function") = (&e.arg, e.kind.as_str()) {
                     o.paths.push((e.name.clone(), path.clone()));
                 }
+                if let (Some(path), "module") = (&e.arg, e.kind.as_str()) {
+                    o.modules.push((e.name.clone(), path.clone()));
+                }
             }
         }
         o

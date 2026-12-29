@@ -85,6 +85,8 @@ struct W<'a> {
     n: usize,
     /// Short names of items found missing: probes of them, or that mention them, are left out.
     skip: Vec<String>,
+    /// Short names of components bound to a module: not types, so probed as functions of it.
+    modules: Vec<String>,
 }
 
 impl W<'_> {
@@ -135,7 +137,7 @@ pub fn shim(m: &Module, o: &Options) -> Shim {
 /// what's missing and a second, without it, finds what differs.
 pub fn shim_without(m: &Module, o: &Options, skip: &[String]) -> Shim {
     let skip = skip.iter().map(|q| short(q).to_string()).collect();
-    let mut w = W { d: Defs::new(m), code: String::new(), probes: Vec::new(), n: 0, skip };
+    let mut w = W { d: Defs::new(m), code: String::new(), probes: Vec::new(), n: 0, skip, modules: o.modules.iter().map(|(n, _)| n.clone()).collect() };
     let package = m.types.first().map(|t| t.name.as_str()).or(m.ifaces.first().map(|i| i.name.as_str())).unwrap_or("");
     let _ = writeln!(
         w.code,
@@ -146,9 +148,10 @@ pub fn shim_without(m: &Module, o: &Options, skip: &[String]) -> Shim {
         o.krate
     );
     // Bound paths: each on a line of its own, so an unresolved one names its item.
-    for (name, path) in &o.paths {
+    for (name, path) in o.paths.iter().chain(&o.modules) {
         let path = match path.strip_prefix("crate::") {
             Some(rest) => format!("{}::{rest}", o.krate),
+            None if path == "crate" => o.krate.clone(),
             None => path.clone(),
         };
         let item = m
@@ -318,8 +321,25 @@ fn external_probes(w: &mut W, i: &IfaceDef) {
     w.code.push_str("}\n\n");
 }
 
+/// A component bound to a module isn't a type: the import line (probed with the bound paths)
+/// says the module is there, and each operation is called as a function of it.
+fn module_probes(w: &mut W, c: &IfaceDef) {
+    let name = short(&c.name).to_string();
+    for op in &c.ops {
+        let Some((ps, _, ret)) = call(w, None, op) else { continue };
+        let args = (0..op.params.len()).map(|i| format!("a{i}")).collect::<Vec<_>>().join(", ");
+        let wait = if op.is_async { ".await" } else { "" };
+        let asy = if op.is_async { "async " } else { "" };
+        let body = format!("{}::{}({args}){wait}", ident(&name), ident(&op.name));
+        w.probe(&c.name, Some(&op.name), ProbeKind::Op, |p| format!("{asy}fn {p}({ps}) -> {ret} {{\n    {body}\n}}"));
+    }
+}
+
 fn component_probes(w: &mut W, c: &IfaceDef) {
     let name = short(&c.name).to_string();
+    if w.modules.contains(&name) {
+        return module_probes(w, c);
+    }
     let q = c.name.as_str();
     let exts: Vec<&str> = c
         .uses

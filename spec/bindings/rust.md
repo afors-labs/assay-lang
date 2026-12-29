@@ -26,7 +26,7 @@ bind examples::pricing::options = rust("pricing/rust") {
 | `trait` | an `interface` or `external` | `Pricer = trait("pricing::Pricer")` |
 | `type` | a `record`, `enum`, `component` or `type` | `BlackScholes = type("pricing::models::Bs")` |
 | `function` | a sketch's `fn` | `categorise = function("categorise::core::categorise")` |
-| `module` | a `component` or `subsystem` (for code facts) | `checkout = module("shop::checkout")` |
+| `module` | a `component` or `subsystem` (for code facts); `assay conform` checks that the module exists and calls each operation as a function of it (`Net::ping(host)`); a component bound to a module can't `provides` an interface (`C003`) | `checkout = module("shop::checkout")` |
 | `file` | a `surface` | `graphql_schema = file("schema.graphql")` |
 
 Operations, fields and variants keep the spec's names.
