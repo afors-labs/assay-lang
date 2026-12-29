@@ -1057,3 +1057,35 @@ impl Expr {
 pub fn json(m: &Module) -> String {
     serde_json::to_string_pretty(m).expect("the IR serialises")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The values the vocabulary lists for `@name` (§14), which the language server completes
+    /// and `N010` checks.
+    fn listed(name: &str) -> Vec<String> {
+        assay_check::vocab::vocab().attribute.iter().find(|a| a.name == name).unwrap().values.clone()
+    }
+
+    /// The vocabulary's list and what the lowering accepts are the same set.
+    #[test]
+    fn the_attribute_values_listed_are_the_values_parsed() {
+        let sharing = [Sharing::Shared, Sharing::Exclusive, Sharing::Immutable].map(Sharing::as_str);
+        let delivery = [Delivery::AtMostOnce, Delivery::AtLeastOnce, Delivery::ExactlyOnce].map(Delivery::as_str);
+        let ordering = [Ordering::Unordered, Ordering::Total, Ordering::PerKey].map(Ordering::as_str);
+        assert_eq!(listed("concurrency"), sharing);
+        assert_eq!(listed("delivery"), delivery);
+        assert_eq!(listed("ordering"), ordering);
+        for v in sharing {
+            assert_eq!(Sharing::parse(v).map(Sharing::as_str), Some(v));
+        }
+        for v in delivery {
+            assert_eq!(Delivery::parse(v).map(Delivery::as_str), Some(v));
+        }
+        for v in ordering {
+            assert_eq!(Ordering::parse(v).map(Ordering::as_str), Some(v));
+        }
+        assert_eq!(listed("unimplemented"), ["info", "warning", "error"]);
+    }
+}
