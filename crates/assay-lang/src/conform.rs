@@ -157,7 +157,9 @@ pub fn compare(l: &Lowered, dir: &Path, package: &str) -> Result<(Vec<String>, V
     items.dedup();
     // rustc stops at names it can't resolve, before types: each pass leaves out what the last
     // found missing, until a pass finds nothing new missing.
-    let mut skip: Vec<String> = Vec::new();
+    // A component bound to a module (`Shop = module("shop::checkout")`) has no type of its own to probe.
+    let mut skip: Vec<String> =
+        l.rust.iter().flat_map(|b| b.entries.iter()).filter(|e| e.kind == "module").map(|e| e.name.clone()).collect();
     let mut findings: Vec<Finding> = Vec::new();
     for _ in 0..4 {
         let s = shim_without(&l.module, &opts, &skip);

@@ -16,6 +16,7 @@ use std::process::ExitCode;
 
 mod conform;
 mod coverage;
+mod draft;
 mod rules;
 
 const USAGE: &str = "usage:
@@ -58,6 +59,11 @@ const USAGE: &str = "usage:
                                  (0-100) of the `pub` ones are covered or reached (default:
                                  `[check] coverage_min` in assay.toml)
       --format F                 text (default), json
+  assay draft --from-code DIR    write a first spec for the Rust crate in DIR, from its public items and
+                                 the code facts: no rules or effects claimed, what the code does as comments
+      --package NAME             the package, if DIR holds several (a workspace)
+      --out FILE                 write to FILE (default: print); refuses if FILE exists
+      --force                    overwrite FILE with a new draft
   assay fmt [file-or-dir]...     format .assay files in place (default: .)
       --check                    only list the files that would change; exit 1 if any
   assay explain <word>           explain a keyword, std function, attribute, effect or lint
@@ -85,6 +91,7 @@ fn main() -> ExitCode {
         Some("conform") => conform::conform(&args[1..]),
         Some("rules") => rules::rules(&args[1..]),
         Some("coverage") => coverage::coverage(&args[1..]),
+        Some("draft") => draft::draft(&args[1..]),
         Some("explain") if args.len() == 2 => explain(&args[1]),
         Some("lints") => list_lints(),
         Some("keywords") => keywords(),

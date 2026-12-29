@@ -1,0 +1,1278 @@
+//! `assay draft --from-code`: a first spec for an existing Rust crate (reference §13). It reads
+//! the crate's own source for what is public (structs, enums, traits, free functions, modules)
+//! and the facts of [`crate::facts`] for what each function does directly, and writes it in the
+//! language's own syntax, with a `bind` block, so `assay conform` passes on the untouched draft.
+//!
+//! A draft claims nothing: no `rules`, no laws, no `effects` lines. What the code does is a
+//! comment, for the author to promote. What the spec language can't say is left as a comment
+//! too, and the item it belongs to is written so that it still conforms:
+//!
+//! - a struct with named public fields is a `record` (open, `..`, when the code has more fields
+//!   or a field can't be written); any other struct is an opaque `type`;
+//! - a record or enum the code doesn't derive `Clone` and `Debug` for is an opaque `type`
+//!   (the tests copy and print values);
+//! - a trait is an `interface`; a method is an operation only if the tests could call it the
+//!   way they do (`&self`, numbers by value, the rest by reference, the result owned);
+//! - a pub module with public functions is a `component` bound with `module(…)`, its functions
+//!   its operations;
+//! - types from `std` the spec has no word for are opaque `type`s bound to their path.
+//!
+//! Generic items, and types such as `Arc<T>`, have no spelling in the spec: a comment gives
+//! the Rust declaration and its bounds.
+
+use assay_facts::Facts;
+use proc_macro2::{TokenStream, TokenTree};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// What the draft says about where it came from.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// The Cargo package's name.
+    pub package: String,
+    /// The `bind` block's root: the crate's folder, relative to the project or the spec's folder.
+    pub root: String,
+    /// The commit the code was at (`3f2a9c1`, or `unknown`), for the header.
+    pub commit: String,
+}
+
+/// The words the spec language reserves: a Rust name that is one can't be written.
+const KEYWORDS: &[&str] = &[
+    "package",
+    "use",
+    "unit",
+    "type",
+    "record",
+    "enum",
+    "interface",
+    "external",
+    "component",
+    "subsystem",
+    "store",
+    "frame",
+    "surface",
+    "view",
+    "machine",
+    "invariants",
+    "laws",
+    "formula",
+    "rules",
+    "budgets",
+    "sketch",
+    "bind",
+    "open",
+    "free",
+    "fn",
+    "async",
+    "provides",
+    "uses",
+    "param",
+    "effects",
+    "none",
+    "let",
+    "for",
+    "in",
+    "is",
+    "where",
+    "given",
+    "with",
+    "under",
+    "tol",
+    "except",
+    "because",
+    "then",
+    "true",
+    "false",
+];
+
+/// Names of the spec's own types: a Rust name that is one would be read as the built-in.
+const BUILTINS: &[&str] = &[
+    "bool",
+    "i32",
+    "i64",
+    "u32",
+    "u64",
+    "f64",
+    "decimal",
+    "string",
+    "bytes",
+    "id",
+    "date",
+    "timestamp",
+    "duration",
+    "Option",
+    "Result",
+    "List",
+    "Set",
+    "Map",
+];
+
+/// Writes the draft for the crate in `dir`. `facts` gives each function's direct effects; without
+/// them the draft says nothing about effects.
+pub fn draft(dir: &Path, facts: Option<&Facts>, o: &Options) -> Result<String, String> {
+    let src = Source::read(dir)?;
+    let mut d = Draft::new(&src, facts, o);
+    d.plan();
+    Ok(d.write())
+}
+
+// ------------------------------------------------------------------ reading the crate's source
+
+/// One module of the crate: what it declares, as syn read it.
+struct Module {
+    path: Vec<String>,
+    /// Every module on the way down from the root is `pub`.
+    public: bool,
+    items: Vec<syn::Item>,
+}
+
+struct Source {
+    modules: Vec<Module>,
+}
+
+impl Source {
+    fn read(dir: &Path) -> Result<Source, String> {
+        let lib = dir.join("src/lib.rs");
+        if !lib.is_file() {
+            return Err(format!("{}: no src/lib.rs (only a library crate can be drafted)", dir.display()));
+        }
+        let mut modules = Vec::new();
+        walk(&lib, dir.join("src"), Vec::new(), true, &mut modules)?;
+        Ok(Source { modules })
+    }
+}
+
+/// Reads one file as module `path`; `dir` is where its child modules' files are.
+fn walk(file: &Path, dir: PathBuf, path: Vec<String>, public: bool, out: &mut Vec<Module>) -> Result<(), String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let parsed = syn::parse_file(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    inline(parsed.items, file, dir, path, public, out)
+}
+
+fn inline(
+    items: Vec<syn::Item>,
+    file: &Path,
+    dir: PathBuf,
+    path: Vec<String>,
+    public: bool,
+    out: &mut Vec<Module>,
+) -> Result<(), String> {
+    let at = out.len();
+    out.push(Module { path: path.clone(), public, items: Vec::new() });
+    let mut kept = Vec::new();
+    for item in items {
+        if let syn::Item::Mod(m) = &item {
+            if hidden(&m.attrs) {
+                continue;
+            }
+            let name = m.ident.to_string();
+            let mut child = path.clone();
+            child.push(name.clone());
+            let child_public = public && matches!(m.vis, syn::Visibility::Public(_));
+            match &m.content {
+                Some((_, inner)) => {
+                    inline(inner.clone(), file, dir.join(&name), child, child_public, out)?;
+                }
+                None => {
+                    let a = dir.join(format!("{name}.rs"));
+                    let b = dir.join(&name).join("mod.rs");
+                    let (f, child_dir) = if a.is_file() {
+                        (a, dir.join(&name))
+                    } else if b.is_file() {
+                        (b, dir.join(&name))
+                    } else {
+                        return Err(format!("{}: no file for `mod {name};`", file.display()));
+                    };
+                    walk(&f, child_dir, child, child_public, out)?;
+                }
+            }
+            continue;
+        }
+        kept.push(item);
+    }
+    out[at].items = kept;
+    Ok(())
+}
+
+/// `#[cfg(test)]`, `#[test]` and `#[doc(hidden)]`: not part of what a person would write down.
+fn hidden(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        let p = a.path();
+        p.is_ident("test")
+            || (p.is_ident("cfg") && a.parse_args::<syn::Ident>().is_ok_and(|i| i == "test"))
+            || (p.is_ident("doc") && a.parse_args::<syn::Ident>().is_ok_and(|i| i == "hidden"))
+    })
+}
+
+fn is_pub(v: &syn::Visibility) -> bool {
+    matches!(v, syn::Visibility::Public(_))
+}
+
+// ------------------------------------------------------------------------ what the draft holds
+
+/// A public item the draft writes, by what it becomes.
+#[derive(Clone, Copy)]
+enum Planned<'a> {
+    Record(&'a syn::ItemStruct),
+    Enum(&'a syn::ItemEnum),
+    /// A type the spec can only name: `why` goes in the comment.
+    Opaque(&'a syn::Ident, &'static str),
+    Alias(&'a syn::ItemType),
+    Trait(&'a syn::ItemTrait),
+}
+
+struct Entry<'a> {
+    /// The module it is in.
+    module: Vec<String>,
+    /// The name in the Rust code.
+    name: String,
+    /// The name in the spec: the same unless two modules have one name.
+    spec: String,
+    /// Whether the crate root has it under its own name, so no `bind` entry is needed.
+    at_root: bool,
+    plan: Planned<'a>,
+    /// For a type alias or generic item the spec can't write: only a comment.
+    comment_only: Option<String>,
+}
+
+/// A path the code names, found in the crate or outside it.
+enum Found {
+    Local(Vec<String>),
+    Std(Vec<String>),
+}
+
+struct Draft<'a> {
+    src: &'a Source,
+    facts: Option<&'a Facts>,
+    o: &'a Options,
+    krate: String,
+    entries: Vec<Entry<'a>>,
+    /// Canonical path of every item the crate declares (public or not) to its entry, if drafted.
+    by_path: HashMap<Vec<String>, usize>,
+    /// Declared items by canonical path, drafted or not (so private ones aren't taken for std's).
+    declared: HashSet<Vec<String>>,
+    /// Types `std` has that the spec writes as opaque: spec name to the path.
+    foreign: BTreeMap<String, String>,
+    /// `(trait, type)` of each `impl Trait for Type` in the crate.
+    impls: HashSet<(String, String)>,
+    /// Items the crate root re-exports under their own name.
+    root_exports: HashSet<Vec<String>>,
+    /// Effects per `(module, function name)`.
+    effects: HashMap<(String, String), BTreeSet<String>>,
+    /// Components of modules, written after the types.
+    components: Vec<Component<'a>>,
+    names: HashSet<String>,
+}
+
+struct Component<'a> {
+    module: Vec<String>,
+    name: String,
+    fns: Vec<&'a syn::ItemFn>,
+}
+
+/// What a module's `use` lines bring into scope.
+type Uses = HashMap<String, Vec<String>>;
+
+impl<'a> Draft<'a> {
+    fn new(src: &'a Source, facts: Option<&'a Facts>, o: &'a Options) -> Draft<'a> {
+        let mut effects: HashMap<(String, String), BTreeSet<String>> = HashMap::new();
+        for f in facts.iter().flat_map(|f| f.functions.iter()) {
+            let set = effects.entry((f.module.clone(), f.name.clone())).or_default();
+            for u in &f.uses {
+                set.insert(u.effect.clone());
+            }
+        }
+        Draft {
+            src,
+            facts,
+            o,
+            krate: o.package.replace('-', "_"),
+            entries: Vec::new(),
+            by_path: HashMap::new(),
+            declared: HashSet::new(),
+            foreign: BTreeMap::new(),
+            impls: HashSet::new(),
+            root_exports: HashSet::new(),
+            effects,
+            components: Vec::new(),
+            names: HashSet::new(),
+        }
+    }
+
+    // ------------------------------------------------------------------ deciding what to write
+
+    fn plan(&mut self) {
+        let src = self.src;
+        // Every item the crate declares, and every `impl Trait for Type`.
+        for m in &src.modules {
+            for item in &m.items {
+                if let Some(n) = declared_name(item) {
+                    let mut p = m.path.clone();
+                    p.push(n);
+                    self.declared.insert(p);
+                }
+                if let syn::Item::Impl(i) = item {
+                    if let (Some((_, t, _)), syn::Type::Path(p)) = (&i.trait_, &*i.self_ty) {
+                        if let (Some(t), Some(s)) = (t.segments.last(), p.path.segments.last()) {
+                            self.impls.insert((t.ident.to_string(), s.ident.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        // What the root re-exports.
+        let root = &src.modules[0];
+        for item in &root.items {
+            if let syn::Item::Use(u) = item {
+                if is_pub(&u.vis) {
+                    let uses = self.uses_of(&root.path, &[syn::Item::Use(u.clone())]);
+                    for (name, path) in uses {
+                        if path.last() == Some(&name) && self.declared.contains(&path) {
+                            self.root_exports.insert(path);
+                        }
+                    }
+                    self.glob_exports(&u.tree, &mut Vec::new());
+                }
+            }
+        }
+        // Public items, in module and source order.
+        for m in &src.modules {
+            for item in &m.items {
+                self.consider(m, item);
+            }
+        }
+        // Names: the first of two with one name keeps it.
+        let mut taken: HashSet<String> = HashSet::new();
+        let mut order: Vec<usize> = (0..self.entries.len()).collect();
+        order.sort_by_key(|&i| (self.entries[i].module.len(), i));
+        for i in order {
+            let e = &mut self.entries[i];
+            let mut spec = e.name.clone();
+            if taken.contains(&spec) || KEYWORDS.contains(&spec.as_str()) || BUILTINS.contains(&spec.as_str()) {
+                let prefix: String = e.module.iter().map(|s| pascal(s)).collect();
+                spec = format!("{prefix}{}", e.name);
+            }
+            while taken.contains(&spec) {
+                spec.push('_');
+            }
+            taken.insert(spec.clone());
+            e.at_root = e.module.is_empty()
+                || self.root_exports.contains(&{
+                    let mut p = e.module.clone();
+                    p.push(e.name.clone());
+                    p
+                });
+            e.at_root &= spec == e.name;
+            e.spec = spec;
+        }
+        self.names = taken;
+        for (i, e) in self.entries.iter().enumerate() {
+            let mut p = e.module.clone();
+            p.push(e.name.clone());
+            self.by_path.insert(p, i);
+        }
+        // Components: public modules with public functions.
+        for m in &src.modules {
+            if !m.public {
+                continue;
+            }
+            let fns: Vec<&syn::ItemFn> = m
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    syn::Item::Fn(f) if is_pub(&f.vis) && !hidden(&f.attrs) => Some(f),
+                    _ => None,
+                })
+                .collect();
+            if fns.is_empty() {
+                continue;
+            }
+            let base = match m.path.last() {
+                Some(l) => pascal(l),
+                None => pascal(&self.krate),
+            };
+            let mut name = base.clone();
+            while self.names.contains(&name) || KEYWORDS.contains(&name.as_str()) {
+                name.push_str("Module");
+            }
+            self.names.insert(name.clone());
+            self.components.push(Component { module: m.path.clone(), name, fns });
+        }
+    }
+
+    /// `pub use a::b::*;` of a module of the crate: everything public in it is at the root.
+    fn glob_exports(&mut self, tree: &syn::UseTree, prefix: &mut Vec<String>) {
+        match tree {
+            syn::UseTree::Path(p) => {
+                prefix.push(p.ident.to_string());
+                self.glob_exports(&p.tree, prefix);
+                prefix.pop();
+            }
+            syn::UseTree::Group(g) => {
+                for t in &g.items {
+                    self.glob_exports(t, prefix);
+                }
+            }
+            syn::UseTree::Glob(_) => {
+                let mut path: Vec<String> = prefix.clone();
+                if path.first().map(String::as_str) == Some("crate") || path.first() == Some(&self.krate) {
+                    path.remove(0);
+                }
+                let known: Vec<Vec<String>> =
+                    self.declared.iter().filter(|d| d[..d.len() - 1] == path[..]).cloned().collect();
+                self.root_exports.extend(known);
+            }
+            _ => {}
+        }
+    }
+
+    fn consider(&mut self, m: &'a Module, item: &'a syn::Item) {
+        let entry = |plan: Planned<'a>, name: &str| Entry {
+            module: m.path.clone(),
+            name: name.to_string(),
+            spec: String::new(),
+            at_root: false,
+            plan,
+            comment_only: None,
+        };
+        let mut path = m.path.clone();
+        let reachable = |this: &Self, name: &str, public: bool| {
+            let mut p = m.path.clone();
+            p.push(name.to_string());
+            // The facts say what rustc's index knows: an item they give as not public isn't.
+            let facts_say_private = this.facts.is_some_and(|f| {
+                f.items.iter().any(|i| {
+                    i.name == name && i.module == m.path.join("::") && i.visibility != assay_facts::Visibility::Public
+                })
+            });
+            public && !facts_say_private && (m.public || this.root_exports.contains(&p))
+        };
+        match item {
+            syn::Item::Struct(s) if is_pub(&s.vis) && !hidden(&s.attrs) => {
+                let name = s.ident.to_string();
+                if !reachable(self, &name, true) {
+                    return;
+                }
+                path.push(name.clone());
+                let mut e = entry(Planned::Record(s), &name);
+                if has_generics(&s.generics) {
+                    e.comment_only = Some(format!("generic struct: {}", generics_note(&s.generics)));
+                } else if !matches!(&s.fields, syn::Fields::Named(_) | syn::Fields::Unit) {
+                    e.plan = Planned::Opaque(&s.ident, "a tuple struct has no named fields");
+                } else if !self.derives(&s.attrs, &name) {
+                    e.plan = Planned::Opaque(&s.ident, "it doesn't derive `Clone` and `Debug`");
+                } else if let syn::Fields::Named(f) = &s.fields {
+                    if !f.named.iter().any(|f| is_pub(&f.vis)) && !f.named.is_empty() {
+                        e.plan = Planned::Opaque(&s.ident, "it has no public fields");
+                    }
+                }
+                self.entries.push(e);
+            }
+            syn::Item::Enum(en) if is_pub(&en.vis) && !hidden(&en.attrs) => {
+                let name = en.ident.to_string();
+                if !reachable(self, &name, true) {
+                    return;
+                }
+                let mut e = entry(Planned::Enum(en), &name);
+                if has_generics(&en.generics) {
+                    e.comment_only = Some(format!("generic enum: {}", generics_note(&en.generics)));
+                } else if !self.derives(&en.attrs, &name) {
+                    e.plan = Planned::Opaque(&en.ident, "it doesn't derive `Clone` and `Debug`");
+                } else if en.variants.is_empty() {
+                    e.plan = Planned::Opaque(&en.ident, "it has no variants");
+                }
+                self.entries.push(e);
+            }
+            syn::Item::Type(t) if is_pub(&t.vis) && !hidden(&t.attrs) => {
+                let name = t.ident.to_string();
+                if !reachable(self, &name, true) {
+                    return;
+                }
+                let mut e = entry(Planned::Alias(t), &name);
+                if has_generics(&t.generics) {
+                    e.comment_only = Some(format!("generic alias: {}", generics_note(&t.generics)));
+                }
+                self.entries.push(e);
+            }
+            syn::Item::Trait(t) if is_pub(&t.vis) && !hidden(&t.attrs) => {
+                let name = t.ident.to_string();
+                if !reachable(self, &name, true) {
+                    return;
+                }
+                let mut e = entry(Planned::Trait(t), &name);
+                if has_generics(&t.generics) {
+                    e.comment_only = Some(format!("generic trait: {}", generics_note(&t.generics)));
+                }
+                self.entries.push(e);
+            }
+            _ => {}
+        }
+    }
+
+    /// `#[derive(Clone, Debug)]`, or an `impl` of both in the crate.
+    fn derives(&self, attrs: &[syn::Attribute], name: &str) -> bool {
+        let mut derived: HashSet<String> = HashSet::new();
+        for a in attrs.iter().filter(|a| a.path().is_ident("derive")) {
+            let _ = a.parse_nested_meta(|m| {
+                if let Some(i) = m.path.segments.last() {
+                    derived.insert(i.ident.to_string());
+                }
+                Ok(())
+            });
+        }
+        ["Clone", "Debug"]
+            .iter()
+            .all(|t| derived.contains(*t) || self.impls.contains(&(t.to_string(), name.to_string())))
+    }
+
+    // ------------------------------------------------------------------------ resolving names
+
+    /// The names a module's `use` lines bring in, with each one's full path (from the crate's
+    /// root, for the crate's own; as written, for another's).
+    fn uses_of(&self, module: &[String], items: &[syn::Item]) -> Uses {
+        let mut out = Uses::new();
+        for item in items {
+            if let syn::Item::Use(u) = item {
+                self.use_tree(&u.tree, &mut Vec::new(), module, &mut out);
+            }
+        }
+        out
+    }
+
+    fn use_tree(&self, t: &syn::UseTree, prefix: &mut Vec<String>, module: &[String], out: &mut Uses) {
+        match t {
+            syn::UseTree::Path(p) => {
+                prefix.push(p.ident.to_string());
+                self.use_tree(&p.tree, prefix, module, out);
+                prefix.pop();
+            }
+            syn::UseTree::Name(n) => {
+                let mut p = prefix.clone();
+                p.push(n.ident.to_string());
+                if n.ident == "self" {
+                    p.pop();
+                }
+                if let Some(last) = p.last().cloned() {
+                    out.insert(last, self.absolute(&p, module));
+                }
+            }
+            syn::UseTree::Rename(r) => {
+                let mut p = prefix.clone();
+                p.push(r.ident.to_string());
+                out.insert(r.rename.to_string(), self.absolute(&p, module));
+            }
+            syn::UseTree::Group(g) => {
+                for t in &g.items {
+                    self.use_tree(t, prefix, module, out);
+                }
+            }
+            syn::UseTree::Glob(_) => {}
+        }
+    }
+
+    /// A path as written in `module`, from the crate's root when it is the crate's own.
+    fn absolute(&self, p: &[String], module: &[String]) -> Vec<String> {
+        let mut base: Vec<String> = Vec::new();
+        let mut rest = p;
+        match p.first().map(String::as_str) {
+            Some("crate") => rest = &p[1..],
+            Some("self") => {
+                base = module.to_vec();
+                rest = &p[1..];
+            }
+            Some("super") => {
+                base = module.to_vec();
+                while rest.first().map(String::as_str) == Some("super") {
+                    base.pop();
+                    rest = &rest[1..];
+                }
+            }
+            Some(first) if first == self.krate => rest = &p[1..],
+            Some(first) => {
+                // A child of this module (2018 paths), else another crate.
+                let mut child = module.to_vec();
+                child.push(first.to_string());
+                let is_local =
+                    self.src.modules.iter().any(|m| m.path.starts_with(&child)) || self.declared.contains(&child);
+                if is_local {
+                    base = module.to_vec();
+                } else {
+                    return p.to_vec();
+                }
+            }
+            None => {}
+        }
+        base.extend(rest.iter().cloned());
+        base
+    }
+
+    /// Where a path written in `module` points.
+    fn find(&self, path: &syn::Path, module: &[String], uses: &Uses) -> Option<Found> {
+        if path.segments.iter().any(|s| !matches!(s.arguments, syn::PathArguments::None)) {
+            return None;
+        }
+        let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+        let full: Vec<String> = if segs.len() == 1 {
+            let mut here = module.to_vec();
+            here.push(segs[0].clone());
+            if self.declared.contains(&here) {
+                here
+            } else {
+                uses.get(&segs[0])?.clone()
+            }
+        } else if let Some(u) = uses.get(&segs[0]) {
+            let mut f = u.clone();
+            f.extend(segs[1..].iter().cloned());
+            f
+        } else {
+            self.absolute(&segs, module)
+        };
+        if self.declared.contains(&full) {
+            return Some(Found::Local(full));
+        }
+        match full.first().map(String::as_str) {
+            Some("std" | "core" | "alloc") if full.len() >= 2 => Some(Found::Std(full)),
+            _ => None,
+        }
+    }
+
+    // ---------------------------------------------------------------------- spelling types
+
+    /// A type as the spec writes it (owned), or `None` if it has no spelling.
+    fn ty(&mut self, t: &syn::Type, c: &Scope) -> Option<String> {
+        match t {
+            syn::Type::Paren(p) => self.ty(&p.elem, c),
+            syn::Type::Group(g) => self.ty(&g.elem, c),
+            syn::Type::Tuple(tt) => {
+                if tt.elems.is_empty() {
+                    return Some("()".into());
+                }
+                if tt.elems.len() < 2 {
+                    return None;
+                }
+                let items: Option<Vec<String>> = tt.elems.iter().map(|e| self.ty(e, c)).collect();
+                Some(format!("({})", items?.join(", ")))
+            }
+            syn::Type::Path(p) if p.qself.is_none() => {
+                let last = p.path.segments.last()?;
+                let name = last.ident.to_string();
+                let args: Vec<&syn::Type> = match &last.arguments {
+                    syn::PathArguments::None => Vec::new(),
+                    syn::PathArguments::AngleBracketed(a) => {
+                        let mut v = Vec::new();
+                        for g in &a.args {
+                            match g {
+                                syn::GenericArgument::Type(t) => v.push(t),
+                                _ => return None,
+                            }
+                        }
+                        v
+                    }
+                    _ => return None,
+                };
+                if !matches!(last.arguments, syn::PathArguments::None) || p.path.segments.len() == 1 {
+                    let std = match name.as_str() {
+                        "f64" | "i32" | "i64" | "u32" | "u64" | "bool" if args.is_empty() => Some(name.clone()),
+                        "String" if args.is_empty() => Some("string".into()),
+                        "Vec" if args.len() == 1 => {
+                            if matches!(args[0], syn::Type::Path(q) if q.path.is_ident("u8")) {
+                                Some("bytes".into())
+                            } else {
+                                Some(format!("List<{}>", self.ty(args[0], c)?))
+                            }
+                        }
+                        "Option" if args.len() == 1 => Some(format!("Option<{}>", self.ty(args[0], c)?)),
+                        "Result" if args.len() == 2 => {
+                            Some(format!("Result<{}, {}>", self.ty(args[0], c)?, self.ty(args[1], c)?))
+                        }
+                        "BTreeSet" if args.len() == 1 => Some(format!("Set<{}>", self.ty(args[0], c)?)),
+                        "BTreeMap" if args.len() == 2 => {
+                            Some(format!("Map<{}, {}>", self.ty(args[0], c)?, self.ty(args[1], c)?))
+                        }
+                        _ => None,
+                    };
+                    if std.is_some() {
+                        return std;
+                    }
+                    if !args.is_empty() {
+                        return None;
+                    }
+                }
+                if c.generics.contains(&name) && p.path.segments.len() == 1 {
+                    return None;
+                }
+                match self.find(&p.path, c.module, c.uses)? {
+                    Found::Local(path) => {
+                        let e = &self.entries[*self.by_path.get(&path)?];
+                        if e.comment_only.is_some() || matches!(e.plan, Planned::Trait(_)) {
+                            return None;
+                        }
+                        Some(e.spec.clone())
+                    }
+                    Found::Std(path) => {
+                        let mut name = path.last()?.clone();
+                        let full = path.join("::");
+                        if KEYWORDS.contains(&name.as_str()) || BUILTINS.contains(&name.as_str()) {
+                            return None;
+                        }
+                        if self.names.contains(&name) {
+                            return None;
+                        }
+                        if let Some(prev) = self.foreign.get(&name) {
+                            if *prev != full {
+                                name.push_str("Std");
+                                if self.foreign.get(&name).is_some_and(|p| *p != full) {
+                                    return None;
+                                }
+                            }
+                        }
+                        self.foreign.insert(name.clone(), full);
+                        Some(name)
+                    }
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// A parameter as the tests pass it: numbers and `bool` by value, the rest by reference.
+    /// Not `strict`: an owned value or a `&mut` is also written (the tests don't call it).
+    fn param(&mut self, t: &syn::Type, c: &Scope, strict: bool) -> Option<String> {
+        const SCALARS: [&str; 6] = ["f64", "i32", "i64", "u32", "u64", "bool"];
+        match t {
+            syn::Type::Reference(r) if r.mutability.is_none() => match &*r.elem {
+                syn::Type::Path(p) if p.path.is_ident("str") => Some("string".into()),
+                syn::Type::Slice(s) => {
+                    if matches!(&*s.elem, syn::Type::Path(q) if q.path.is_ident("u8")) {
+                        Some("bytes".into())
+                    } else {
+                        Some(format!("List<{}>", self.ty(&s.elem, c)?))
+                    }
+                }
+                inner => {
+                    let spec = self.ty(inner, c)?;
+                    if SCALARS.contains(&spec.as_str()) {
+                        None
+                    } else {
+                        Some(spec)
+                    }
+                }
+            },
+            syn::Type::Reference(_) => None,
+            other => {
+                let spec = self.ty(other, c)?;
+                if strict && !(SCALARS.contains(&spec.as_str()) || spec == "()") {
+                    return None;
+                }
+                Some(spec)
+            }
+        }
+    }
+
+    /// An operation: `async fn name(a: A) -> R`, or why it can't be written.
+    fn op(&mut self, sig: &syn::Signature, c: &Scope, strict: bool) -> Result<String, String> {
+        if has_generics(&sig.generics) {
+            return Err(format!("generic: {}", generics_note(&sig.generics)));
+        }
+        let name = sig.ident.to_string();
+        if KEYWORDS.contains(&name.as_str()) {
+            return Err(format!("`{name}` is a keyword of the spec language"));
+        }
+        let mut params = Vec::new();
+        for a in &sig.inputs {
+            match a {
+                syn::FnArg::Receiver(r) => {
+                    if strict && (r.reference.is_none() || r.mutability.is_some() || r.colon_token.is_some()) {
+                        return Err("it doesn't take `&self` (the tests call `s.op(…)` on a shared reference)".into());
+                    }
+                }
+                syn::FnArg::Typed(t) => {
+                    let pname = match &*t.pat {
+                        syn::Pat::Ident(i) => i.ident.to_string(),
+                        _ => return Err("a parameter is a pattern".into()),
+                    };
+                    if KEYWORDS.contains(&pname.as_str()) {
+                        return Err(format!("parameter `{pname}` is a keyword of the spec language"));
+                    }
+                    match self.param(&t.ty, c, strict) {
+                        Some(s) => params.push(format!("{pname}: {s}")),
+                        None => {
+                            let owned = strict && self.ty(&t.ty, c).is_some();
+                            return Err(if owned {
+                                format!(
+                                    "parameter `{pname}: {}` is taken by value (the tests pass a reference)",
+                                    rust(&t.ty)
+                                )
+                            } else {
+                                format!("parameter `{pname}: {}` has no spelling", rust(&t.ty))
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let ret = match &sig.output {
+            syn::ReturnType::Default => String::new(),
+            syn::ReturnType::Type(_, t) => match self.ty(t, c) {
+                Some(s) if s == "()" => String::new(),
+                Some(s) => format!(" -> {s}"),
+                None => return Err(format!("it returns `{}`, which has no spelling", rust(t))),
+            },
+        };
+        let asy = if sig.asyncness.is_some() { "async " } else { "" };
+        Ok(format!("{asy}fn {name}({}){ret}", params.join(", ")))
+    }
+
+    // ----------------------------------------------------------------------------- writing
+
+    fn effects_line(&self, module: &[String], name: &str) -> Option<String> {
+        self.facts?;
+        let set = self.effects.get(&(module.join("::"), name.to_string()))?;
+        let list = if set.is_empty() { "none".to_string() } else { set.iter().cloned().collect::<Vec<_>>().join(", ") };
+        Some(format!("// observed effects: {list}"))
+    }
+
+    fn bind_path(&self, e: &Entry) -> String {
+        let mut p = vec!["crate".to_string()];
+        p.extend(e.module.iter().cloned());
+        p.push(e.name.clone());
+        p.join("::")
+    }
+
+    fn write(&mut self) -> String {
+        let mut body = String::new();
+        let mut binds: Vec<String> = Vec::new();
+        // Items by module and source order, so a draft reads like the crate.
+        let n = self.entries.len();
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&i| (self.entries[i].module.clone(), i));
+        let mut written: Vec<(usize, String)> = Vec::new();
+        for i in order {
+            let text = self.write_entry(i, &mut binds);
+            written.push((i, text));
+        }
+        // Types from `std`, which the written items named.
+        let mut head = String::new();
+        for (name, path) in self.foreign.clone() {
+            head.push_str(&format!("// Rust type: {path}\ntype {name}\n\n"));
+            binds.push(format!("{name} = type(\"{path}\")"));
+        }
+        body.push_str(&head);
+        for (_, t) in written {
+            body.push_str(&t);
+            body.push('\n');
+        }
+        for ci in 0..self.components.len() {
+            let text = self.write_component(ci, &mut binds);
+            body.push_str(&text);
+            body.push('\n');
+        }
+        let mut out = String::new();
+        out.push_str(&format!(
+            "// DRAFT: generated by `assay draft --from-code` from the Rust crate `{}` at commit {}.\n\
+             // Nothing in it has been reviewed. It claims no behaviour: there are no `rules`, laws or\n\
+             // `effects` lines, only what the code declares and, in comments, what it was seen to do.\n\
+             // Edit it, then promote what is meant to be true.\n\n",
+            self.o.package, self.o.commit
+        ));
+        out.push_str(&format!("package {}\n\n", self.krate));
+        out.push_str(&body);
+        out.push_str(&format!("bind {} = rust(\"{}\") {{\n", self.krate, self.o.root));
+        for b in &binds {
+            out.push_str(&format!("    {b}\n"));
+        }
+        out.push_str("}\n");
+        out
+    }
+
+    fn write_entry(&mut self, i: usize, binds: &mut Vec<String>) -> String {
+        // The entry's own module and `use`s are what its types are read in.
+        let (module, name, spec, at_root) = {
+            let e = &self.entries[i];
+            (e.module.clone(), e.name.clone(), e.spec.clone(), e.at_root)
+        };
+        let src = self.src;
+        let items = src.modules.iter().find(|m| m.path == module).map(|m| &m.items[..]).unwrap_or(&[]);
+        let uses = self.uses_of(&module, items);
+        let mut generics: HashSet<String> = HashSet::new();
+        let mut out = String::new();
+        let mut bind_kind = "type";
+        if let Some(why) = self.entries[i].comment_only.clone() {
+            out.push_str(&format!("// not written ({why}): {name}\n"));
+            return out;
+        }
+        let plan = self.entries[i].plan;
+        match plan {
+            Planned::Opaque(id, why) => {
+                out.push_str(&format!("// Rust type: {}; opaque because {why}\ntype {spec}\n", rust_item_head(id)));
+            }
+            Planned::Alias(t) => {
+                let sc = Scope { module: &module, uses: &uses, generics: &generics };
+                match self.ty(&t.ty, &sc) {
+                    Some(s) if s != "()" => out.push_str(&format!("type {spec} = {s}\n")),
+                    _ => out.push_str(&format!("// Rust type: {name} = {}\ntype {spec}\n", rust(&t.ty))),
+                }
+            }
+            Planned::Record(s) => {
+                let sc = Scope { module: &module, uses: &uses, generics: &generics };
+                let mut lines: Vec<String> = Vec::new();
+                let mut open = false;
+                if let syn::Fields::Named(f) = &s.fields {
+                    for fl in &f.named {
+                        let Some(id) = &fl.ident else { continue };
+                        let fname = id.to_string();
+                        if !is_pub(&fl.vis) {
+                            open = true;
+                            continue;
+                        }
+                        if KEYWORDS.contains(&fname.as_str()) {
+                            lines.push(format!("// field {fname}: a keyword of the spec language"));
+                            open = true;
+                            continue;
+                        }
+                        match self.ty(&fl.ty, &sc) {
+                            Some(t) => lines.push(format!("{fname}: {t},")),
+                            None => {
+                                lines.push(format!("// field {fname}: {} (no spelling in the spec)", rust(&fl.ty)));
+                                open = true;
+                            }
+                        }
+                    }
+                }
+                if open {
+                    lines.push("..".into());
+                }
+                out.push_str(&format!("record {spec} {{\n"));
+                for l in lines {
+                    out.push_str(&format!("    {l}\n"));
+                }
+                out.push_str("}\n");
+            }
+            Planned::Enum(en) => {
+                let sc = Scope { module: &module, uses: &uses, generics: &generics };
+                let mut lines: Vec<String> = Vec::new();
+                for v in &en.variants {
+                    let vname = v.ident.to_string();
+                    let spelled: Option<String> = match &v.fields {
+                        syn::Fields::Unit => Some(vname.clone()),
+                        syn::Fields::Unnamed(u) => {
+                            let ts: Option<Vec<String>> = u.unnamed.iter().map(|f| self.ty(&f.ty, &sc)).collect();
+                            ts.map(|ts| format!("{vname}({})", ts.join(", ")))
+                        }
+                        syn::Fields::Named(nf) => {
+                            let fs: Option<Vec<String>> = nf
+                                .named
+                                .iter()
+                                .map(|f| {
+                                    let n = f.ident.as_ref()?.to_string();
+                                    if KEYWORDS.contains(&n.as_str()) {
+                                        return None;
+                                    }
+                                    Some(format!("{n}: {}", self.ty(&f.ty, &sc)?))
+                                })
+                                .collect();
+                            fs.map(|fs| format!("{vname} {{ {} }}", fs.join(", ")))
+                        }
+                    };
+                    match spelled {
+                        Some(s) => lines.push(format!("{s},")),
+                        None => lines.push(format!("// variant {vname}: has no spelling in the spec")),
+                    }
+                }
+                out.push_str(&format!("enum {spec} {{\n"));
+                for l in lines {
+                    out.push_str(&format!("    {l}\n"));
+                }
+                out.push_str("}\n");
+            }
+            Planned::Trait(t) => {
+                bind_kind = "trait";
+                for g in &t.generics.params {
+                    if let syn::GenericParam::Type(tp) = g {
+                        generics.insert(tp.ident.to_string());
+                    }
+                }
+                let sc = Scope { module: &module, uses: &uses, generics: &generics };
+                let mut lines: Vec<String> = Vec::new();
+                if !t.supertraits.is_empty() {
+                    lines.push(format!("// supertraits: {}", tokens(quote_bounds(&t.supertraits))));
+                }
+                for ti in &t.items {
+                    match ti {
+                        syn::TraitItem::Fn(f) => {
+                            let mname = f.sig.ident.to_string();
+                            match self.op(&f.sig, &sc, true) {
+                                Ok(sig) => {
+                                    if let Some(e) = self.trait_effects(&name, &mname, &module) {
+                                        lines.push(e);
+                                    }
+                                    lines.push(sig);
+                                }
+                                Err(why) => lines.push(format!("// fn {mname}: not written ({why})")),
+                            }
+                        }
+                        syn::TraitItem::Type(ty) => lines.push(format!("// associated type {}", ty.ident)),
+                        syn::TraitItem::Const(c) => lines.push(format!("// associated const {}", c.ident)),
+                        _ => {}
+                    }
+                }
+                out.push_str(&format!("interface {spec} {{\n"));
+                for l in lines {
+                    out.push_str(&format!("    {l}\n"));
+                }
+                out.push_str("}\n");
+            }
+        }
+        if !at_root {
+            binds.push(format!("{spec} = {bind_kind}(\"{}\")", self.bind_path(&self.entries[i])));
+        }
+        out
+    }
+
+    /// What a trait's method was seen to do: in its own body, and in the implementations'.
+    fn trait_effects(&self, tr: &str, method: &str, module: &[String]) -> Option<String> {
+        let facts = self.facts?;
+        let mut set: BTreeSet<&str> = BTreeSet::new();
+        let mut seen = false;
+        let module = module.join("::");
+        for f in &facts.functions {
+            let own = f.name == format!("{tr}::{method}") && f.module == module;
+            let imp = f.implements.as_deref() == Some(tr) && f.name.rsplit("::").next() == Some(method);
+            if own || imp {
+                seen = true;
+                set.extend(f.uses.iter().map(|u| u.effect.as_str()));
+            }
+        }
+        if !seen {
+            return None;
+        }
+        let list = if set.is_empty() { "none".to_string() } else { set.into_iter().collect::<Vec<_>>().join(", ") };
+        Some(format!("// observed effects (declaration and implementations): {list}"))
+    }
+
+    fn write_component(&mut self, ci: usize, binds: &mut Vec<String>) -> String {
+        let (module, name, fns) = {
+            let c = &self.components[ci];
+            (c.module.clone(), c.name.clone(), c.fns.clone())
+        };
+        let src = self.src;
+        let items = src.modules.iter().find(|m| m.path == module).map(|m| &m.items[..]).unwrap_or(&[]);
+        let uses = self.uses_of(&module, items);
+        let mut lines = Vec::new();
+        for f in fns {
+            let generics: HashSet<String> = HashSet::new();
+            let sc = Scope { module: &module, uses: &uses, generics: &generics };
+            let fname = f.sig.ident.to_string();
+            match self.op(&f.sig, &sc, false) {
+                Ok(sig) => {
+                    if let Some(e) = self.effects_line(&module, &fname) {
+                        lines.push(e);
+                    }
+                    lines.push(sig);
+                }
+                Err(why) => lines.push(format!("// fn {fname}: not written ({why})")),
+            }
+        }
+        let mut path = vec![self.krate.clone()];
+        path.extend(module.iter().cloned());
+        binds.push(format!("{name} = module(\"{}\")", path.join("::")));
+        let mut out = format!("component {name} {{\n");
+        for l in lines {
+            out.push_str(&format!("    {l}\n"));
+        }
+        out.push_str("}\n");
+        out
+    }
+}
+
+/// Where a type is read: its module, what that module `use`s, and the generics in scope.
+struct Scope<'s> {
+    module: &'s [String],
+    uses: &'s Uses,
+    generics: &'s HashSet<String>,
+}
+
+fn declared_name(item: &syn::Item) -> Option<String> {
+    Some(match item {
+        syn::Item::Struct(s) => s.ident.to_string(),
+        syn::Item::Enum(e) => e.ident.to_string(),
+        syn::Item::Type(t) => t.ident.to_string(),
+        syn::Item::Trait(t) => t.ident.to_string(),
+        syn::Item::Fn(f) => f.sig.ident.to_string(),
+        syn::Item::Union(u) => u.ident.to_string(),
+        _ => return None,
+    })
+}
+
+fn has_generics(g: &syn::Generics) -> bool {
+    g.params.iter().any(|p| !matches!(p, syn::GenericParam::Lifetime(_)))
+}
+
+/// `T: Display + Clone, K: Hash` for the comment.
+fn generics_note(g: &syn::Generics) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for p in &g.params {
+        match p {
+            syn::GenericParam::Type(t) => {
+                let b =
+                    if t.bounds.is_empty() { String::new() } else { format!(": {}", tokens(quote_bounds(&t.bounds))) };
+                parts.push(format!("{}{b}", t.ident));
+            }
+            syn::GenericParam::Const(c) => parts.push(format!("const {}: {}", c.ident, rust(&c.ty))),
+            syn::GenericParam::Lifetime(_) => {}
+        }
+    }
+    if let Some(w) = &g.where_clause {
+        for p in &w.predicates {
+            parts.push(tokens(quote_pred(p)));
+        }
+    }
+    parts.join(", ")
+}
+
+fn quote_bounds(b: &syn::punctuated::Punctuated<syn::TypeParamBound, syn::Token![+]>) -> TokenStream {
+    let mut ts = TokenStream::new();
+    let mut first = true;
+    for x in b {
+        if !first {
+            ts.extend(std::iter::once(TokenTree::Punct(proc_macro2::Punct::new('+', proc_macro2::Spacing::Alone))));
+        }
+        first = false;
+        ts.extend(to_tokens(x));
+    }
+    ts
+}
+
+fn quote_pred(p: &syn::WherePredicate) -> TokenStream {
+    to_tokens(p)
+}
+
+fn to_tokens<T: quote::ToTokens>(t: &T) -> TokenStream {
+    let mut ts = TokenStream::new();
+    t.to_tokens(&mut ts);
+    ts
+}
+
+/// The item's head for a comment: `pub struct Name`.
+fn rust_item_head(id: &syn::Ident) -> String {
+    id.to_string()
+}
+
+fn rust(t: &syn::Type) -> String {
+    tokens(to_tokens(t))
+}
+
+/// Tokens as a person would write them: `Vec<Arc<Mutex<Cache>>>`, `&mut self`.
+fn tokens(ts: TokenStream) -> String {
+    let mut out = String::new();
+    let mut prev = String::new();
+    let mut tight_next = true;
+    fn walk(ts: TokenStream, out: &mut String, prev: &mut String, tight_next: &mut bool) {
+        for t in ts {
+            match t {
+                TokenTree::Group(g) => {
+                    let (open, close) = match g.delimiter() {
+                        proc_macro2::Delimiter::Parenthesis => ("(", ")"),
+                        proc_macro2::Delimiter::Bracket => ("[", "]"),
+                        proc_macro2::Delimiter::Brace => ("{ ", " }"),
+                        proc_macro2::Delimiter::None => ("", ""),
+                    };
+                    if !*tight_next
+                        && !matches!(prev.as_str(), "(" | "[")
+                        && !prev.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                    {
+                        out.push(' ');
+                    }
+                    if open == "[" && !*tight_next && prev.ends_with(|c: char| c.is_alphanumeric()) {
+                        out.push(' ');
+                    }
+                    out.push_str(open);
+                    *prev = open.to_string();
+                    *tight_next = true;
+                    walk(g.stream(), out, prev, tight_next);
+                    out.push_str(close);
+                    *prev = close.to_string();
+                    *tight_next = false;
+                }
+                TokenTree::Punct(p) => {
+                    let c = p.as_char();
+                    let s = c.to_string();
+                    // Space after a comma, `:`, `+` and `=`; none around `::`, `<`, `>`, `&`.
+                    let wants_space_before = matches!(c, '+' | '=') && !*tight_next;
+                    if wants_space_before {
+                        out.push(' ');
+                    }
+                    out.push(c);
+                    *prev = s;
+                    *tight_next = !matches!(c, ',' | '+' | '=' | ':')
+                        || p.spacing() == proc_macro2::Spacing::Joint
+                        || out.ends_with("::");
+                    if matches!(c, ',' | '+' | '=')
+                        || (c == ':' && p.spacing() == proc_macro2::Spacing::Alone && !out.ends_with("::"))
+                    {
+                        out.push(' ');
+                        *tight_next = true;
+                    }
+                }
+                TokenTree::Ident(i) => {
+                    let word = i.to_string();
+                    if !*tight_next
+                        && !prev.is_empty()
+                        && (prev.ends_with(|c: char| c.is_alphanumeric() || c == '_') || prev == ">" || prev == ")")
+                    {
+                        out.push(' ');
+                    }
+                    out.push_str(&word);
+                    *prev = word;
+                    *tight_next = false;
+                }
+                TokenTree::Literal(l) => {
+                    let word = l.to_string();
+                    if !*tight_next && !prev.is_empty() {
+                        out.push(' ');
+                    }
+                    out.push_str(&word);
+                    *prev = word;
+                    *tight_next = false;
+                }
+            }
+        }
+    }
+    walk(ts, &mut out, &mut prev, &mut tight_next);
+    out.trim().to_string()
+}
+
+fn pascal(s: &str) -> String {
+    let mut out = String::new();
+    let mut up = true;
+    for c in s.chars() {
+        if c == '_' || c == '-' {
+            up = true;
+        } else if up {
+            out.extend(c.to_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn types_are_written_as_a_person_would() {
+        let t: syn::Type = syn::parse_str("std::sync::Arc<std::sync::Mutex<Vec<u8>>>").unwrap();
+        assert_eq!(rust(&t), "std::sync::Arc<std::sync::Mutex<Vec<u8>>>");
+        let t: syn::Type = syn::parse_str("&'a mut [(u32, String)]").unwrap();
+        assert_eq!(rust(&t), "&'a mut [(u32, String)]");
+    }
+
+    #[test]
+    fn names_become_pascal_case() {
+        assert_eq!(pascal("order_book"), "OrderBook");
+        assert_eq!(pascal("my-crate"), "MyCrate");
+    }
+}

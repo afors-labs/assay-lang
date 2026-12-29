@@ -113,6 +113,34 @@ doesn't name that implements an interface it does is reported with a hint: a com
 would bring it under the tests. `--all` lists every type, trait and function with its status;
 `--format json` gives the same as data.
 
+## Drafting a spec from code
+
+`assay draft --from-code DIR [--package NAME] [--out FILE.assay] [--force]` writes a first spec
+for a library crate (reference §13): the crate's public items, from its source, and the direct
+effects of each function, from the same facts as `assay rules`. `--package` picks a crate in a
+folder that holds several. The `bind` root is the crate's folder relative to the project, or to
+the spec's folder.
+
+| Code | Draft |
+|---|---|
+| a struct with named fields, deriving (or implementing) `Clone` and `Debug` | a `record` of its public fields; open (`..`) when it has private fields or a field with no spelling, which is a comment |
+| any other struct (tuple, no public fields, no `Clone` or `Debug`) | an opaque `type`, with a comment saying why |
+| an enum | an `enum`; a variant with no spelling is a comment; an enum without `Clone` and `Debug` is an opaque `type` |
+| `pub type A = T` | `type A = T`, opaque when `T` has no spelling |
+| a trait | an `interface` of the methods the tests could call: `&self`, numbers and `bool` by value, the rest by reference, an owned result. The others are comments with the reason |
+| a public module's free functions | a `component` named after the module, bound with `module(…)`, one operation each |
+| a type from `std` with no spelling here (`Duration`) | an opaque `type` bound to its path |
+| generic items, `Arc<T>`, `impl Trait`, `usize`, … | a comment with the Rust declaration and the bounds |
+
+Only items a user of the crate can name are written: `pub` ones in `pub` modules, or re-exported
+by a `pub use` at the root. Private, `pub(crate)` and test-only items are left out. Names that
+two modules share are prefixed by the module's.
+
+Each function's direct effects are written as `// observed effects: net, clock` (`none` when the
+facts show none); a call through a function the code doesn't follow isn't included, so the
+comment says what was seen, not what is true. The draft has no `effects` lines for the author
+to inherit by accident.
+
 ## Type mapping
 
 Every name is the spec's own, found at the root of the crate under test (`use <crate>::*`).

@@ -18,6 +18,7 @@
 //! block gives its path ([`Options::paths`]).
 
 pub mod conform;
+pub mod draft;
 mod emit;
 pub mod facts;
 mod stubs;

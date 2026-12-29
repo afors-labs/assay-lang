@@ -1,0 +1,177 @@
+//! `assay draft --from-code DIR`: a first spec for an existing Rust crate, written from the
+//! crate's public items and the facts `assay rules` and `assay coverage` read (reference §13).
+//! It is a starting point to edit, never a spec that claims anything.
+
+use super::*;
+
+pub fn draft(args: &[String]) -> ExitCode {
+    let (mut from, mut package, mut out, mut force) = (None, None, None, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--from-code" => from = it.next().cloned(),
+            "--package" => package = it.next().cloned(),
+            "--out" => out = it.next().cloned(),
+            "--force" => force = true,
+            other => {
+                eprintln!("unknown argument {other}\n{USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let Some(from) = from else {
+        eprintln!("assay draft needs --from-code DIR (the crate to draft a spec for)\n{USAGE}");
+        return ExitCode::from(2);
+    };
+    if let Some(o) = &out {
+        if Path::new(o).exists() && !force {
+            eprintln!("{o} exists: `assay draft` never edits a spec in place (--force writes a new draft over it)");
+            return ExitCode::from(1);
+        }
+    }
+    let dir = match crate_dir(Path::new(&from), package.as_deref()) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let Some(name) = crate_name(&dir) else {
+        eprintln!("{}: no Cargo.toml with a [package] name", dir.display());
+        return ExitCode::from(2);
+    };
+    let facts = match assay_bind_rust::facts::extract(&dir, &name) {
+        Ok(f) => f,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::from(2);
+        }
+    };
+    let opts =
+        assay_bind_rust::draft::Options { package: name, root: root_for(&dir, out.as_deref()), commit: commit(&dir) };
+    let text = match assay_bind_rust::draft::draft(&dir, Some(&facts), &opts) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    // A draft that doesn't parse or format is a bug here, not in the crate.
+    let text = match assay_syntax::format::format(&text) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("internal error: the draft doesn't parse: {e}\n{text}");
+            return ExitCode::from(2);
+        }
+    };
+    match out {
+        Some(f) => match std::fs::write(&f, text) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{f}: {e}");
+                ExitCode::from(2)
+            }
+        },
+        None => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+/// The crate folder: `dir` itself, or with `--package` the member of it with that name.
+fn crate_dir(dir: &Path, package: Option<&str>) -> Result<PathBuf, String> {
+    if !dir.is_dir() {
+        return Err(format!("{}: no such directory", dir.display()));
+    }
+    let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    match (crate_name(&dir), package) {
+        (Some(_), None) => return Ok(dir),
+        (Some(n), Some(p)) if n == p => return Ok(dir),
+        _ => {}
+    }
+    let mut found = Vec::new();
+    members(&dir, 0, &mut found);
+    found.sort();
+    match package {
+        Some(p) => found
+            .iter()
+            .find(|(n, _)| n == p)
+            .map(|(_, d)| d.clone())
+            .ok_or_else(|| format!("{}: no package named {p} (found: {})", dir.display(), names(&found))),
+        None => Err(format!("{}: no [package] here; pass --package NAME (found: {})", dir.display(), names(&found))),
+    }
+}
+
+fn names(found: &[(String, PathBuf)]) -> String {
+    if found.is_empty() {
+        "none".into()
+    } else {
+        found.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// Packages below `dir`, a few levels down, not in `target` or hidden folders.
+fn members(dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>) {
+    if depth > 3 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let n = e.file_name().to_string_lossy().to_string();
+        if !p.is_dir() || n == "target" || n.starts_with('.') {
+            continue;
+        }
+        if let Some(name) = crate_name(&p) {
+            out.push((name, p.clone()));
+        }
+        members(&p, depth + 1, out);
+    }
+}
+
+/// The `bind` root: the crate's folder relative to the project's (the folder of `assay.toml`
+/// above the spec), or to the spec's own folder; the working folder if it goes to stdout.
+fn root_for(dir: &Path, out: Option<&str>) -> String {
+    let spec_dir = match out {
+        Some(f) => Path::new(f).parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }),
+        None => Some(Path::new(".")),
+    };
+    let spec_dir = spec_dir.and_then(|d| d.canonicalize().ok()).unwrap_or_else(|| PathBuf::from("."));
+    let base = spec_dir.ancestors().find(|a| a.join(MANIFEST).is_file()).unwrap_or(&spec_dir).to_path_buf();
+    relative(dir, &base)
+}
+
+fn relative(to: &Path, from: &Path) -> String {
+    let a: Vec<_> = to.components().collect();
+    let b: Vec<_> = from.components().collect();
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut parts: Vec<String> = vec!["..".into(); b.len() - common];
+    parts.extend(a[common..].iter().map(|c| c.as_os_str().to_string_lossy().to_string()));
+    if parts.is_empty() {
+        ".".into()
+    } else {
+        parts.join("/")
+    }
+}
+
+/// The short commit the code is at, `+uncommitted` if the tree has changes; `unknown` outside git.
+fn commit(dir: &Path) -> String {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    match git(&["rev-parse", "--short", "HEAD"]) {
+        Some(h) if !h.is_empty() => match git(&["status", "--porcelain", "--", "."]) {
+            Some(s) if !s.is_empty() => format!("{h} (with uncommitted changes)"),
+            _ => h,
+        },
+        _ => "unknown".into(),
+    }
+}

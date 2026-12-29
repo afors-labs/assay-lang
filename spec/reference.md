@@ -777,6 +777,16 @@ PERCENT of the `pub` types, traits and functions are covered or reached, and lis
 that are not. Private and `pub(crate)` code never counts toward the percentage, covered or not;
 code with no `pub` items is 100%. Without a minimum, coverage is a report only.
 
+**Drafting** goes from code to a first spec (`assay draft --from-code DIR [--package NAME] [--out
+FILE.assay] [--force]`). It writes what the code publicly declares, in this syntax, with a `bind`
+block, so `assay check`, `assay fmt --check` and `assay conform` pass on the untouched draft. It
+is a starting point for a person to edit and claims nothing: no `rules`, laws or `effects` lines
+(what each function was seen to do directly is a comment, `// observed effects: net, clock`, for
+the author to promote), and a header comment says it is unreviewed and from which commit. Anything
+the language can't write is a comment or an opaque `type` that names the Rust type. With `--out`
+it refuses (exit 1) to touch a file that exists unless `--force` is given; it never edits a spec
+in place. How it reads Rust is in [the Rust binding](bindings/rust.md#drafting-a-spec-from-code).
+
 ## 14. Standard vocabulary (`std`)
 
 These are ordinary names, not grammar. The language server documents them on hover and
