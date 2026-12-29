@@ -6,7 +6,7 @@
 set -euo pipefail
 
 start="${1:-.}"
-cd "$start"
+cd "$start" 2>/dev/null || { echo "GATE COULD NOT RUN: no such directory: $start"; exit 2; }
 root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 # A copy without .git (the self-test) is its own root.
 [ -f "$root/Cargo.toml" ] || root=$(pwd)
@@ -14,7 +14,7 @@ cd "$root"
 
 step=""
 fail() { echo "GATE RED: $step"; exit 1; }
-cannot() { echo "GATE COULD NOT RUN: $1" >&2; exit 2; }
+cannot() { echo "GATE COULD NOT RUN: $1"; exit 2; }
 
 command -v cargo >/dev/null || cannot "cargo is missing (install a stable Rust toolchain)"
 
@@ -27,11 +27,17 @@ if [ -z "${CARGO_TARGET_DIR:-}" ]; then
 fi
 export CARGO_NET_OFFLINE=true
 
-tmp=$(mktemp -d "${TMPDIR:-/dev/shm}/assay-gate.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/dev/shm}/assay-gate.XXXXXX") || cannot "mktemp failed in ${TMPDIR:-/dev/shm}"
 trap 'rm -rf "$tmp"' EXIT
 export TMPDIR="$tmp"
 
 run() { step="$1"; shift; echo "== $step"; "$@" || fail; }
+
+cargo fmt --version >/dev/null 2>&1 || cannot "rustfmt is missing; run: rustup component add rustfmt"
+cargo clippy --version >/dev/null 2>&1 || cannot "clippy is missing; run: rustup component add clippy"
+# The facts tests skip themselves without rust-analyzer, which would leave a green gate that checked nothing.
+rust-analyzer --version >/dev/null 2>&1 || cannot "rust-analyzer is missing; run: rustup component add rust-analyzer rust-src"
+[ -d "$(rustc --print sysroot)/lib/rustlib/src/rust/library" ] || cannot "rust-src is missing; run: rustup component add rust-src"
 
 run fmt cargo fmt --all --check
 
