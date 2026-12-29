@@ -4,14 +4,22 @@
 
 use super::*;
 use assay_facts::coverage::{Coverage, Part, PartKind, Status};
+use assay_facts::Visibility;
 
 pub fn coverage(args: &[String]) -> ExitCode {
-    let (mut dir, mut all, mut json, mut paths) = (None, false, false, Vec::new());
+    let (mut dir, mut all, mut json, mut paths, mut min) = (None, false, false, Vec::new(), None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--crate-dir" => dir = it.next().cloned(),
             "--all" => all = true,
+            "--min" => match it.next().and_then(|v| v.parse::<f64>().ok()).filter(|v| (0.0..=100.0).contains(v)) {
+                Some(v) => min = Some(v),
+                None => {
+                    eprintln!("--min takes a percentage from 0 to 100");
+                    return ExitCode::from(2);
+                }
+            },
             "--format" => match it.next().map(String::as_str) {
                 Some("json") => json = true,
                 Some("text") => json = false,
@@ -43,10 +51,32 @@ pub fn coverage(args: &[String]) -> ExitCode {
         }
     };
     let c = of(&modules, &facts);
+    // The command line beats the project; of several projects, the strictest.
+    let min = min.or_else(|| modules.iter().filter_map(|m| m.coverage_min).reduce(f64::max));
+    let (done, total, pct) = c.public_percent();
+    let short = min.is_some_and(|m| pct < m);
     if json {
         println!("{}", serde_json::to_string_pretty(&c).unwrap_or_default());
     } else {
         print!("{}", report(&c, &dir, all));
+        if let Some(m) = min {
+            println!("\npublic items covered or reached: {done} of {total} ({pct:.1}%), minimum {m}%");
+        }
+        if short {
+            println!("below the minimum: the spec doesn't cover these public items:");
+            let rows: Vec<(String, String)> = c
+                .uncovered_public()
+                .iter()
+                .map(|p| (rules::shown_path(&dir, &p.at.to_string()), format!("{}{}", title(p), used_by(p))))
+                .collect();
+            print!("{}", table(&rows));
+        }
+    }
+    if short {
+        if json {
+            eprintln!("public coverage {pct:.1}% is below the minimum {}%", min.unwrap_or_default());
+        }
+        return ExitCode::from(1);
     }
     ExitCode::SUCCESS
 }
@@ -83,7 +113,7 @@ pub fn report(c: &Coverage, dir: &Path, all: bool) -> String {
     if all {
         for status in [Status::Covered, Status::Reached, Status::NotCovered] {
             let mut parts: Vec<&Part> = c.parts.iter().filter(|p| p.status == status).collect();
-            parts.sort_by(|a, b| a.at.cmp(&b.at));
+            parts.sort_by(|a, b| (a.visibility, &a.at).cmp(&(b.visibility, &b.at)));
             if parts.is_empty() {
                 continue;
             }
@@ -114,7 +144,7 @@ pub fn report(c: &Coverage, dir: &Path, all: bool) -> String {
                 p.owner.as_ref().is_none_or(|o| c.parts.iter().any(|q| &q.id == o && q.status != Status::NotCovered))
             })
             .collect();
-        lone.sort_by(|a, b| a.at.cmp(&b.at));
+        lone.sort_by(|a, b| (a.visibility, &a.at).cmp(&(b.visibility, &b.at)));
         if !lone.is_empty() {
             out += "\nnot covered: the spec doesn't name these, and no covered code uses them\n";
             let rows: Vec<(String, String)> = lone
@@ -168,12 +198,18 @@ pub fn report(c: &Coverage, dir: &Path, all: bool) -> String {
 /// `type Shop`, `trait Pricer`, `fn admin::purge`, `fn Shop::place (impl Checkout)`.
 fn title(p: &Part) -> String {
     let name = if p.module.is_empty() { p.name.clone() } else { format!("{}::{}", p.module, p.name) };
+    // Private is Rust's default and goes unsaid.
+    let vis = match p.visibility {
+        Visibility::Private => "",
+        Visibility::Public => "pub ",
+        Visibility::Crate => "pub(crate) ",
+    };
     match p.kind {
-        PartKind::Type => format!("type {name}"),
-        PartKind::Trait => format!("trait {name}"),
+        PartKind::Type => format!("{vis}type {name}"),
+        PartKind::Trait => format!("{vis}trait {name}"),
         PartKind::Function => match &p.implements {
-            Some(t) => format!("fn {name} (impl {t})"),
-            None => format!("fn {name}"),
+            Some(t) => format!("{vis}fn {name} (impl {t})"),
+            None => format!("{vis}fn {name}"),
         },
     }
 }

@@ -41,6 +41,34 @@ pub struct Manifest {
 pub struct CheckConfig {
     /// How to report spec items with no code yet (`C001`). Default `info`.
     pub unimplemented: Option<Level>,
+    /// The least percentage of public code the spec covers or reaches that `assay coverage` accepts
+    /// (0 to 100). Absent: no gate.
+    pub coverage_min: Option<CoverageMin>,
+}
+
+/// A percentage, 0 to 100, written as an integer or a float.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoverageMin(pub f64);
+
+impl<'de> Deserialize<'de> for CoverageMin {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let v = toml::Value::deserialize(d)?;
+        let n = match v {
+            toml::Value::Integer(i) => i as f64,
+            toml::Value::Float(f) => f,
+            other => {
+                return Err(D::Error::custom(format!(
+                    "coverage_min must be a number from 0 to 100, not {}",
+                    other.type_str()
+                )))
+            }
+        };
+        if !(0.0..=100.0).contains(&n) {
+            return Err(D::Error::custom(format!("coverage_min must be from 0 to 100, not {n}")));
+        }
+        Ok(CoverageMin(n))
+    }
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,6 +422,19 @@ mod tests {
         let c = Manifest::parse("[check]\nunimplemented = \"error\"\n").unwrap();
         assert_eq!(c.check.unwrap().unimplemented, Some(Level::Error));
         assert!(Manifest::parse("[check]\nunimplemented = \"loud\"\n").is_err());
+    }
+
+    #[test]
+    fn coverage_min_is_a_percentage() {
+        let min =
+            |t: &str| Manifest::parse(&format!("[check]\ncoverage_min = {t}\n")).map(|m| m.check.unwrap().coverage_min);
+        assert_eq!(min("80").unwrap(), Some(CoverageMin(80.0)));
+        assert_eq!(min("99.5").unwrap(), Some(CoverageMin(99.5)));
+        assert_eq!(min("0").unwrap(), Some(CoverageMin(0.0)));
+        assert_eq!(min("100").unwrap(), Some(CoverageMin(100.0)));
+        for bad in ["101", "-1", "100.01", "\"80\"", "true", "nan"] {
+            assert!(min(bad).is_err(), "{bad} should be refused");
+        }
         assert!(Manifest::parse("[check]\nunimplmented = \"info\"\n").is_err());
     }
 }
