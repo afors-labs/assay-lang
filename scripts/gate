@@ -44,7 +44,7 @@ run fmt cargo fmt --all --check
 # Everything the offline builds need must already be fetched. Each example is its own workspace root.
 for manifest in Cargo.toml $(find examples -name Cargo.lock -not -path '*/target/*' | sed 's/Cargo.lock$/Cargo.toml/' | sort); do
   want="$root/$manifest"
-  got=$(cargo locate-project --workspace --offline --message-format plain --manifest-path "$manifest" 2>&1) || cannot "$manifest: $got"
+  got=$(cargo locate-project --workspace --offline --message-format plain --manifest-path "$manifest" 2>&1) || cannot "$manifest: $(head -n1 <<<"$got")"
   [ "$got" = "$want" ] || cannot "$manifest is not its own workspace root (cargo says $got); add an empty [workspace] table to it"
   cargo metadata --offline --locked --format-version 1 --manifest-path "$manifest" >/dev/null 2>"$tmp/meta.err" || {
     if grep -qE 'no matching package|failed to download|offline' "$tmp/meta.err"; then

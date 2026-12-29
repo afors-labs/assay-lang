@@ -21,8 +21,8 @@ printf 'fn   zz( ){ }\n' >> "$tmp/badfmt/crates/assay-syntax/src/lib.rs"
 expect "formatting error -> 1 naming step" 1 "GATE RED: fmt" -- "$here/scripts/gate" "$tmp/badfmt"
 
 copy "$tmp/nodeps"
-mkdir -p "$tmp/nodeps/examples/zz"
-printf '[package]\nname = "zz"\nversion = "0.0.0"\n[dependencies]\nnot-fetched-selftest-crate = "=9.9.9"\n' > "$tmp/nodeps/examples/zz/Cargo.toml"
+mkdir -p "$tmp/nodeps/examples/zz/src"; : > "$tmp/nodeps/examples/zz/src/lib.rs"
+printf '[package]\nname = "zz"\nversion = "0.0.0"\n[dependencies]\nnot-fetched-selftest-crate = "=9.9.9"\n[workspace]\n' > "$tmp/nodeps/examples/zz/Cargo.toml"
 printf 'version = 4\n\n[[package]]\nname = "not-fetched-selftest-crate"\nversion = "9.9.9"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "0000000000000000000000000000000000000000000000000000000000000000"\n\n[[package]]\nname = "zz"\nversion = "0.0.0"\ndependencies = ["not-fetched-selftest-crate"]\n' > "$tmp/nodeps/examples/zz/Cargo.lock"
 expect "unfetched dependencies -> 2" 2 "GATE COULD NOT RUN" -- "$here/scripts/gate" "$tmp/nodeps"
 
