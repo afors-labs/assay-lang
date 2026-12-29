@@ -11,6 +11,11 @@ pub struct Stray;\nstruct Hidden;\npub(crate) fn helper() {}\nfn quiet() {}\n";
 
 /// A fresh project: `assay.toml` (with `check`), `demo.assay` and `code/` with [`LIB`].
 fn plant(name: &str, check: &str) -> PathBuf {
+    plant_crate(name, check, &[("src/lib.rs", LIB)])
+}
+
+/// The same, with the crate's own source files as given.
+fn plant_crate(name: &str, check: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("coverage").join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("code/src")).unwrap();
@@ -21,7 +26,11 @@ fn plant(name: &str, check: &str) -> PathBuf {
         "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
-    std::fs::write(dir.join("code/src/lib.rs"), LIB).unwrap();
+    for (path, text) in files {
+        let file = dir.join("code").join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
     dir
 }
 
@@ -140,4 +149,151 @@ fn the_examples_pass_a_full_gate() {
         assert!(o.status.success(), "{spec}: {}", text(&o));
         assert!(text(&o).contains("public items covered or reached"), "{spec}: {}", text(&o));
     }
+}
+
+/// The visibility of each named part, from `--format json`.
+fn visibilities(dir: &Path) -> std::collections::BTreeMap<String, String> {
+    let o = assay(dir, &["coverage", "demo.assay", "--format", "json"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    v["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["name"].as_str().unwrap().to_string(), p["visibility"].as_str().unwrap().to_string()))
+        .collect()
+}
+
+const TREE: &str = "\
+mod internal {
+    pub fn helper() {}
+    pub struct Exported;
+    pub struct Buried;
+}
+pub use internal::Exported;
+pub mod open {
+    pub fn api() {}
+    mod deep {
+        pub fn shown() {}
+        pub fn kept() {}
+    }
+    pub use self::deep::shown;
+}
+pub struct Shop;
+impl Shop {
+    pub fn open(&self) {}
+}
+trait Secret {
+    fn whisper(&self);
+}
+impl Secret for Shop {
+    fn whisper(&self) {}
+}
+pub trait Loud {
+    fn shout(&self);
+}
+impl Loud for Shop {
+    fn shout(&self) {}
+}
+impl std::fmt::Display for Shop {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, \"shop\")
+    }
+}
+impl Default for Shop {
+    fn default() -> Self {
+        Shop
+    }
+}
+pub type Money = i64;
+struct Hidden;
+impl Hidden {
+    pub fn looks_public(&self) {}
+}
+";
+
+#[test]
+fn visibility_is_effective_not_as_declared() {
+    let dir = plant_crate("effective", "", &[("src/lib.rs", TREE)]);
+    let v = visibilities(&dir);
+    let at = |n: &str| v.get(n).unwrap_or_else(|| panic!("no `{n}` in {v:?}")).as_str();
+    // `pub` inside a private module is `pub(crate)`, unless a reachable `pub use` names it.
+    assert_eq!(at("helper"), "crate");
+    assert_eq!(at("Buried"), "crate");
+    assert_eq!(at("Exported"), "public");
+    assert_eq!(at("api"), "public");
+    assert_eq!(at("shown"), "public");
+    assert_eq!(at("kept"), "crate");
+    // A `pub` method on a private type isn't reachable either.
+    assert_eq!(at("Hidden::looks_public"), "private");
+    assert_eq!(at("Shop::open"), "public");
+    // A private trait's method on a public type is no wider than the trait.
+    assert_eq!(at("Shop::whisper"), "private");
+    assert_eq!(at("Shop::shout"), "public");
+    // The traits of other crates add no API of their own.
+    assert_eq!(at("Shop::fmt"), "private");
+    assert_eq!(at("Shop::default"), "private");
+    // A `pub type` alias is a public item.
+    assert_eq!(at("Money"), "public");
+}
+
+#[test]
+fn the_minimum_moves_only_for_really_public_items() {
+    let dir = plant_crate("really", "", &[("src/lib.rs", TREE)]);
+    let pct = |d: &Path| {
+        let o = assay(d, &["coverage", "demo.assay", "--min", "0"]);
+        assert!(o.status.success(), "{}", text(&o));
+        text(&o).lines().find(|l| l.starts_with("public items")).unwrap().to_string()
+    };
+    let before = pct(&dir);
+    // More `pub` items inside a private module, and on a private type, change nothing.
+    let more = format!("{TREE}mod more {{\n    pub fn extra() {{}}\n    pub struct Extra;\n}}\nimpl Hidden {{\n    pub fn another(&self) {{}}\n}}\n");
+    std::fs::write(dir.join("code/src/lib.rs"), more).unwrap();
+    assert_eq!(pct(&dir), before);
+    // A public one does.
+    std::fs::write(dir.join("code/src/lib.rs"), format!("{TREE}pub fn really_public() {{}}\n")).unwrap();
+    assert_ne!(pct(&dir), before);
+}
+
+#[test]
+fn a_re_export_in_a_private_module_does_not_widen() {
+    let lib = "mod inner {\n    pub fn f() {}\n    pub fn g() {}\n}\nmod outer {\n    pub use crate::inner::f;\n}\npub use outer::*;\n";
+    let dir = plant_crate("glob", "", &[("src/lib.rs", lib)]);
+    let v = visibilities(&dir);
+    // `f` is re-exported through a private module's glob-exported `pub use`: reachable as `f`.
+    assert_eq!(v["f"], "public");
+    assert_eq!(v["g"], "crate");
+}
+
+#[test]
+fn a_binary_has_no_public_items() {
+    let dir = plant_crate("bin", "", &[("src/main.rs", "pub fn main() {}\npub struct Tool;\npub fn run() {}\n")]);
+    let v = visibilities(&dir);
+    assert!(v.values().all(|v| v != "public"), "{v:?}");
+    let o = assay(&dir, &["coverage", "demo.assay", "--min", "100"]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
+#[test]
+fn the_rounded_percentage_never_reads_as_meeting_the_minimum() {
+    let dir = plant("rounding", "");
+    // 2 of 3 is 66.666…%: shown rounded down, so it can't look like 66.7.
+    let o = assay(&dir, &["coverage", "demo.assay", "--min", "66.7"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("(66.6%), minimum 66.7%"), "{}", text(&o));
+}
+
+#[test]
+fn json_carries_the_gate_result() {
+    let dir = plant("gatejson", "");
+    let o = assay(&dir, &["coverage", "demo.assay", "--format", "json", "--min", "70"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((v["public"]["covered"].as_u64(), v["public"]["total"].as_u64()), (Some(2), Some(3)));
+    assert!((v["public"]["percent"].as_f64().unwrap() - 66.666).abs() < 0.01, "{v}");
+    assert_eq!((v["min"]["percent"].as_f64(), v["min"]["met"].as_bool()), (Some(70.0), Some(false)));
+    // Without a minimum there is no verdict, only the numbers.
+    let o = assay(&dir, &["coverage", "demo.assay", "--format", "json"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(v["min"].is_null() && v["public"]["total"] == 3, "{v}");
 }

@@ -56,11 +56,21 @@ pub fn coverage(args: &[String]) -> ExitCode {
     let (done, total, pct) = c.public_percent();
     let short = min.is_some_and(|m| pct < m);
     if json {
-        println!("{}", serde_json::to_string_pretty(&c).unwrap_or_default());
+        // The gate's numbers ride along, so CI that reads the JSON needn't parse the text.
+        let mut v = serde_json::to_value(&c).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.insert("public".into(), serde_json::json!({ "covered": done, "total": total, "percent": pct }));
+            if let Some(m) = min {
+                o.insert("min".into(), serde_json::json!({ "percent": m, "met": !short }));
+            }
+        }
+        println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
     } else {
         print!("{}", report(&c, &dir, all));
         if let Some(m) = min {
-            println!("\npublic items covered or reached: {done} of {total} ({pct:.1}%), minimum {m}%");
+            // Below the minimum, round down: "66.7%, minimum 66.7%" must not fail.
+            let shown = if short { (pct * 10.0).floor() / 10.0 } else { pct };
+            println!("\npublic items covered or reached: {done} of {total} ({shown:.1}%), minimum {m}%");
         }
         if short {
             println!("below the minimum: the spec doesn't cover these public items:");
@@ -74,7 +84,11 @@ pub fn coverage(args: &[String]) -> ExitCode {
     }
     if short {
         if json {
-            eprintln!("public coverage {pct:.1}% is below the minimum {}%", min.unwrap_or_default());
+            eprintln!(
+                "public coverage {:.1}% is below the minimum {}%",
+                (pct * 10.0).floor() / 10.0,
+                min.unwrap_or_default()
+            );
         }
         return ExitCode::from(1);
     }

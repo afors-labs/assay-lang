@@ -36,8 +36,9 @@ pub enum CodeKind {
     Trait,
 }
 
-/// How far code outside its own module can name an item, as declared (not narrowed by a
-/// private module around it).
+/// How far code outside the crate can name an item: its **effective** visibility. It is the
+/// declared one, narrowed by each private `mod` around it, and widened again by a `pub use`
+/// that can be reached from outside. A crate with no library has no public items.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Visibility {
@@ -89,7 +90,9 @@ pub struct Function {
     pub implements: Option<String>,
     pub is_async: bool,
     pub at: Loc,
-    /// A method of a trait, or of a trait implementation, has its trait's or type's visibility.
+    /// A method of a trait has its trait's visibility; one of a trait implementation, the narrower
+    /// of the trait's and the type's (a trait of another crate adds none: private); an inherent
+    /// method, its own, narrowed to its type's.
     #[serde(default)]
     pub visibility: Visibility,
     /// What it refers to in the code itself: functions it calls, types and traits it names.

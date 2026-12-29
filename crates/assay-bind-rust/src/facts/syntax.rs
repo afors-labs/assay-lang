@@ -24,10 +24,15 @@ pub struct Syntax {
     /// Every function's name, and whether it is `async`.
     pub fns: Vec<(Pos, bool)>,
     pub awaits: Vec<Pos>,
-    /// Where each function, struct, enum, union and trait is named, and how it is declared.
+    /// Where each function, struct, enum, union, trait and type alias is named, and how it is declared.
     pub vis: Vec<(Pos, Visibility)>,
-    /// Functions with no visibility of their own: a trait's methods, and a trait implementation's.
-    pub inherits: Vec<Pos>,
+    /// Where each method is named, and what it belongs to. A trait's methods and a trait
+    /// implementation's have no visibility of their own.
+    pub owners: Vec<(Pos, Owner)>,
+    /// Where each `mod` is named, and how it is declared.
+    pub mods: Vec<(Pos, Visibility)>,
+    /// Each `pub use` (any `use` with a visibility modifier).
+    pub exports: Vec<Export>,
     /// Method calls that may take a lock or open a transaction; the index says which.
     pub calls: Vec<Call>,
     /// Async bodies: `async fn`, `async { … }`, `async ||`.
@@ -38,6 +43,28 @@ pub struct Syntax {
     pub tests: Vec<(Pos, Pos)>,
     /// Where a binding is given up: `drop(x)`, `x.commit()`, `x.rollback()`.
     pub ends: Vec<(String, Pos)>,
+}
+
+/// What a method belongs to. Each position is where a name is, which the index resolves to the
+/// full symbol; `None` when the name isn't a plain path (`impl Tr for &T`, `impl Vec<T>`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Owner {
+    /// A method of a trait: where the trait is named.
+    Trait(Pos),
+    /// A method of `impl Type { … }`.
+    Inherent(Option<Pos>),
+    /// A method of `impl Trait for Type { … }`.
+    TraitImpl { ty: Option<Pos>, tr: Option<Pos> },
+}
+
+/// A `pub use`.
+#[derive(Debug)]
+pub struct Export {
+    pub vis: Visibility,
+    /// The inline `mod`s it is in (the file's own module isn't here).
+    pub inline: Vec<String>,
+    /// Where each name it brings in is, and whether the name is a module re-exported with `*`.
+    pub names: Vec<(Pos, bool)>,
 }
 
 #[derive(Debug)]
@@ -97,7 +124,8 @@ pub fn read(text: &str) -> Result<Syntax, String> {
         stmt_end: Vec::new(),
         block_end: Vec::new(),
         binding: Vec::new(),
-        in_trait_impl: false,
+        owner: None,
+        inline: Vec::new(),
     };
     v.visit_file(&file);
     Ok(v.out)
@@ -109,7 +137,10 @@ struct Visitor<'a> {
     stmt_end: Vec<Pos>,
     block_end: Vec<Pos>,
     binding: Vec<Option<(String, Pos)>>,
-    in_trait_impl: bool,
+    /// What the methods being visited belong to.
+    owner: Option<Owner>,
+    /// The inline `mod`s around the item being visited.
+    inline: Vec<String>,
 }
 
 impl Visitor<'_> {
@@ -123,6 +154,28 @@ impl Visitor<'_> {
     fn named(&mut self, ident: &syn::Ident, vis: &syn::Visibility) {
         let at = self.pos(ident.span().start());
         self.out.vis.push((at, visibility(vis)));
+    }
+
+    /// Where a type's own name is, for a plain path such as `Shop`, `Shop<T>` or `crate::shop::Shop`.
+    fn last_ident(&self, t: &syn::Type) -> Option<Pos> {
+        match t {
+            syn::Type::Path(p) if p.qself.is_none() => p.path.segments.last().map(|s| self.pos(s.ident.span().start())),
+            syn::Type::Group(g) => self.last_ident(&g.elem),
+            syn::Type::Paren(g) => self.last_ident(&g.elem),
+            _ => None,
+        }
+    }
+
+    /// Where each name a `use` tree brings in is: the name itself (before any `as`), or for a
+    /// glob the module before the `*`.
+    fn use_names(&self, t: &syn::UseTree, last: Option<Pos>, out: &mut Vec<(Pos, bool)>) {
+        match t {
+            syn::UseTree::Path(p) => self.use_names(&p.tree, Some(self.pos(p.ident.span().start())), out),
+            syn::UseTree::Name(n) => out.push((self.pos(n.ident.span().start()), false)),
+            syn::UseTree::Rename(r) => out.push((self.pos(r.ident.span().start()), false)),
+            syn::UseTree::Glob(_) => out.extend(last.map(|p| (p, true))),
+            syn::UseTree::Group(g) => g.items.iter().for_each(|i| self.use_names(i, last, out)),
+        }
     }
 
     fn range(&self, s: proc_macro2::Span) -> (Pos, Pos) {
@@ -141,6 +194,7 @@ impl Visitor<'_> {
     fn function(
         &mut self,
         vis: Option<&syn::Visibility>,
+        owner: Option<Owner>,
         attrs: &[syn::Attribute],
         sig: &syn::Signature,
         body: Option<&syn::Block>,
@@ -148,9 +202,11 @@ impl Visitor<'_> {
     ) {
         let name = self.pos(sig.ident.span().start());
         self.out.fns.push((name, sig.asyncness.is_some()));
-        match vis {
-            Some(v) => self.out.vis.push((name, visibility(v))),
-            None => self.out.inherits.push(name),
+        if let Some(v) = vis {
+            self.out.vis.push((name, visibility(v)));
+        }
+        if let Some(o) = owner {
+            self.out.owners.push((name, o));
         }
         if Self::is_test(attrs) {
             self.out.tests.push(self.range(span));
@@ -207,21 +263,34 @@ fn single_ident(e: &syn::Expr) -> Option<String> {
 
 impl<'ast> Visit<'ast> for Visitor<'_> {
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-        self.function(Some(&f.vis), &f.attrs, &f.sig, Some(&f.block), f.span());
+        self.function(Some(&f.vis), None, &f.attrs, &f.sig, Some(&f.block), f.span());
+        // Items inside the body belong to no impl or trait.
+        let outer = self.owner.take();
         visit::visit_item_fn(self, f);
+        self.owner = outer;
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
         // `impl Trait for T { fn … }` takes its visibility from the trait and the type.
-        let v = if self.in_trait_impl { None } else { Some(&f.vis) };
-        self.function(v, &f.attrs, &f.sig, Some(&f.block), f.span());
+        let owner = self.owner.clone();
+        let v = if matches!(owner, Some(Owner::TraitImpl { .. })) { None } else { Some(&f.vis) };
+        self.function(v, owner, &f.attrs, &f.sig, Some(&f.block), f.span());
+        let outer = self.owner.take();
         visit::visit_impl_item_fn(self, f);
+        self.owner = outer;
     }
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
-        let before = std::mem::replace(&mut self.in_trait_impl, i.trait_.is_some());
+        let ty = self.last_ident(&i.self_ty);
+        let owner = match &i.trait_ {
+            Some((_, path, _)) => {
+                Owner::TraitImpl { ty, tr: path.segments.last().map(|s| self.pos(s.ident.span().start())) }
+            }
+            None => Owner::Inherent(ty),
+        };
+        let before = self.owner.replace(owner);
         visit::visit_item_impl(self, i);
-        self.in_trait_impl = before;
+        self.owner = before;
     }
 
     fn visit_item_struct(&mut self, i: &'ast syn::ItemStruct) {
@@ -239,21 +308,57 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
         visit::visit_item_union(self, i);
     }
 
+    fn visit_item_type(&mut self, i: &'ast syn::ItemType) {
+        self.named(&i.ident, &i.vis);
+        visit::visit_item_type(self, i);
+    }
+
+    fn visit_item_trait_alias(&mut self, i: &'ast syn::ItemTraitAlias) {
+        self.named(&i.ident, &i.vis);
+        visit::visit_item_trait_alias(self, i);
+    }
+
     fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
         self.named(&i.ident, &i.vis);
+        let at = self.pos(i.ident.span().start());
+        let before = self.owner.replace(Owner::Trait(at));
         visit::visit_item_trait(self, i);
+        self.owner = before;
     }
 
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
-        self.function(None, &f.attrs, &f.sig, f.default.as_ref(), f.span());
+        let owner = self.owner.clone();
+        self.function(None, owner, &f.attrs, &f.sig, f.default.as_ref(), f.span());
+        let outer = self.owner.take();
         visit::visit_trait_item_fn(self, f);
+        self.owner = outer;
+    }
+
+    fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
+        let vis = visibility(&u.vis);
+        if vis != Visibility::Private {
+            let mut names = Vec::new();
+            self.use_names(&u.tree, None, &mut names);
+            self.out.exports.push(Export { vis, inline: self.inline.clone(), names });
+        }
+        visit::visit_item_use(self, u);
     }
 
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
         if Self::is_test(&m.attrs) {
             self.out.tests.push(self.range(m.span()));
         }
+        let at = self.pos(m.ident.span().start());
+        self.out.mods.push((at, visibility(&m.vis)));
+        if m.content.is_some() {
+            self.inline.push(m.ident.to_string());
+        }
+        let outer = self.owner.take();
         visit::visit_item_mod(self, m);
+        self.owner = outer;
+        if m.content.is_some() {
+            self.inline.pop();
+        }
     }
 
     fn visit_block(&mut self, b: &'ast syn::Block) {
@@ -382,5 +487,92 @@ mod tests {
         assert_eq!(s.executors.len(), 1);
         assert_eq!(s.offloads.len(), 1);
         assert_eq!(s.tests.len(), 1);
+    }
+
+    const FORMS: &str = "\
+pub(super) fn a() {}
+pub(in crate::x) fn b() {}
+pub(self) fn c() {}
+fn d() {}
+pub fn e() {}
+pub struct S;
+trait T {
+    fn m(&self);
+}
+impl T for S {
+    fn m(&self) {}
+}
+impl S {
+    pub fn p(&self) {}
+    fn q(&self) {}
+}
+mod hidden;
+pub(crate) mod shown {
+    pub use super::hidden::inner as renamed;
+}
+pub use hidden::x as y;
+pub use hidden::*;
+pub(crate) use shown::{self, z};
+use private::n;
+";
+
+    /// Where the first `name` on `line` (0-based) is.
+    fn at(line: u32, name: &str) -> Pos {
+        let text = FORMS.lines().nth(line as usize).unwrap();
+        (line, text.find(name).unwrap() as u32)
+    }
+
+    /// Where the function `name` declared on `line` is.
+    fn fn_at(line: u32, name: &str) -> Pos {
+        let text = FORMS.lines().nth(line as usize).unwrap();
+        (line, text.find(&format!("fn {name}")).unwrap() as u32 + 3)
+    }
+
+    #[test]
+    fn declared_visibility_of_each_form() {
+        let s = read(FORMS).unwrap();
+        let vis = |p: Pos| s.vis.iter().find(|(q, _)| *q == p).map(|&(_, v)| v);
+        assert_eq!(vis(fn_at(0, "a")), Some(Visibility::Crate), "pub(super)");
+        assert_eq!(vis(fn_at(1, "b")), Some(Visibility::Crate), "pub(in path)");
+        assert_eq!(vis(fn_at(2, "c")), Some(Visibility::Private), "pub(self)");
+        assert_eq!(vis(fn_at(3, "d")), Some(Visibility::Private));
+        assert_eq!(vis(fn_at(4, "e")), Some(Visibility::Public));
+        assert_eq!(vis(at(5, "S")), Some(Visibility::Public));
+        assert_eq!(vis(fn_at(13, "p")), Some(Visibility::Public), "inherent method");
+        assert_eq!(vis(fn_at(14, "q")), Some(Visibility::Private), "inherent method");
+        // A method of a trait, or of a trait implementation, has no visibility of its own.
+        assert_eq!(vis(fn_at(7, "m")), None);
+        assert_eq!(vis(fn_at(10, "m")), None);
+    }
+
+    #[test]
+    fn methods_know_what_they_belong_to() {
+        let s = read(FORMS).unwrap();
+        let owner = |p: Pos| s.owners.iter().find(|(q, _)| *q == p).map(|(_, o)| o.clone());
+        assert_eq!(owner(fn_at(7, "m")), Some(Owner::Trait(at(6, "T"))));
+        assert_eq!(
+            owner(fn_at(10, "m")),
+            Some(Owner::TraitImpl { ty: Some((9, 11)), tr: Some((9, 5)) }),
+            "impl T for S"
+        );
+        assert_eq!(owner(fn_at(13, "p")), Some(Owner::Inherent(Some((12, 5)))));
+        assert_eq!(owner(fn_at(0, "a")), None, "a free function has no owner");
+    }
+
+    #[test]
+    fn mods_and_re_exports_are_read() {
+        let s = read(FORMS).unwrap();
+        let mods: Vec<_> = s.mods.iter().map(|&(p, v)| (p.0, v)).collect();
+        assert_eq!(mods, vec![(16, Visibility::Private), (17, Visibility::Crate)]);
+        // Three `pub use`s with a modifier; the last plain `use` is no export.
+        let e = &s.exports;
+        assert_eq!(e.len(), 4, "{e:?}");
+        assert_eq!(
+            (e[0].vis, e[0].inline.clone(), e[0].names.clone()),
+            (Visibility::Public, vec!["shown".to_string()], vec![(at(18, "inner"), false)])
+        );
+        assert_eq!((e[1].vis, e[1].names.clone()), (Visibility::Public, vec![(at(20, "x"), false)]));
+        assert_eq!((e[2].vis, e[2].names.clone()), (Visibility::Public, vec![(at(21, "hidden"), true)]));
+        assert_eq!((e[3].vis, e[3].names.len()), (Visibility::Crate, 2));
     }
 }
