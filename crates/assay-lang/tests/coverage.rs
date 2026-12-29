@@ -33,7 +33,7 @@ fn text(o: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
 }
 
-fn line_of<'a>(out: &'a str, what: &str) -> usize {
+fn line_of(out: &str, what: &str) -> usize {
     out.lines().position(|l| l.contains(what)).unwrap_or_else(|| panic!("no `{what}` in:\n{out}"))
 }
 

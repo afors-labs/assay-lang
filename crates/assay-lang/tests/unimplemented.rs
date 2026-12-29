@@ -10,14 +10,20 @@ fn plant(name: &str, check: &str, spec: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("code/src")).unwrap();
     std::fs::write(dir.join("assay.toml"), format!("name = \"demo\"\nedition = \"0.1\"\n{check}")).unwrap();
-    std::fs::write(dir.join("demo.assay"), format!("package demo\n\n{spec}\nbind demo = rust(\"code\") {{}}\n")).unwrap();
-    std::fs::write(dir.join("code/Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2021\"\n").unwrap();
+    std::fs::write(dir.join("demo.assay"), format!("package demo\n\n{spec}\nbind demo = rust(\"code\") {{}}\n"))
+        .unwrap();
+    std::fs::write(
+        dir.join("code/Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
     std::fs::write(dir.join("code/src/lib.rs"), "pub struct Shop;\n").unwrap();
     dir
 }
 
 fn run(dir: &Path, cmd: &str) -> (Option<i32>, String) {
-    let o: Output = Command::new(env!("CARGO_BIN_EXE_assay")).args([cmd, "demo.assay"]).current_dir(dir).output().unwrap();
+    let o: Output =
+        Command::new(env!("CARGO_BIN_EXE_assay")).args([cmd, "demo.assay"]).current_dir(dir).output().unwrap();
     (o.status.code(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
 }
 

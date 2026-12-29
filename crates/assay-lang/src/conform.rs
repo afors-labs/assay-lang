@@ -6,8 +6,8 @@
 use super::*;
 use assay_bind_rust::conform::{classify, shim, shim_without, CompileError, Finding, Status};
 use assay_check::{Analysis, FileId};
-use std::collections::HashMap;
 use assay_syntax::ast::{ItemKind, Member, Stmt};
+use std::collections::HashMap;
 
 /// Where an item, or one of its members, is declared.
 pub struct SpecLoc {
@@ -27,7 +27,10 @@ pub fn item_levels(an: &Analysis, files: &[FileId]) -> HashMap<String, Severity>
         for item in &fd.parse.file.items {
             let (Some(name), Some(level)) = (
                 item.kind.name(),
-                item.attrs.iter().find(|a| a.name.text == "unimplemented").and_then(assay_check::diagnostics::unimplemented_level),
+                item.attrs
+                    .iter()
+                    .find(|a| a.name.text == "unimplemented")
+                    .and_then(assay_check::diagnostics::unimplemented_level),
             ) else {
                 continue;
             };

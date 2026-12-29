@@ -2,7 +2,6 @@
 //! `assay fmt <paths>`: lay specs out one way. `assay explain <word>`: document a keyword or
 //! std name.
 
-use std::collections::HashMap;
 use assay_check::diagnostics::Severity;
 use assay_check::lints;
 use assay_check::project::{Key, EDITIONS, MANIFEST};
@@ -11,6 +10,7 @@ use assay_check::{Project, Workspace};
 use assay_graph::contract_map::{self, contract_map, ContractMap};
 use assay_graph::flow::{self, Flow};
 use assay_graph::system_map::system_map;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
