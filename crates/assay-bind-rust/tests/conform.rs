@@ -27,7 +27,7 @@ fn example(rel: &str) -> assay_ir::Module {
 /// error, so the two halves of the mapping agree.
 #[test]
 fn stubs_conform_to_their_spec() {
-    let target = root().join("target/emit-check");
+    let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("emit-check");
     for (name, rel) in [
         ("pricing", "examples/pricing/options.assay"),
         ("shop", "examples/shop/checkout.assay"),

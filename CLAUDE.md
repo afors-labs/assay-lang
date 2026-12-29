@@ -9,8 +9,10 @@ Assay is a spec language for checks that run against code (Rust engine, tree-sit
   example crates not fetched: run `cargo fetch --locked`). It never downloads.
   `scripts/gate-selftest` checks the gate itself (`--full` adds the clean-tree run).
 - **The gate runs in your worktree** (`.claude/worktrees/`): each example crate is its own cargo workspace root, so an enclosing checkout doesn't matter.
-- **Rust builds:** set `CARGO_BUILD_JOBS`; the gate puts build output under `$(dev-cache)` when
-  that command exists.
+- **Rust builds:** set `CARGO_BUILD_JOBS`. The gate puts build output in
+  `$(dev-cache)/assay-target/gate` when `dev-cache` exists, and in the checkout's `target/` when it
+  doesn't. The tests' generated crates go under that same target dir (`CARGO_TARGET_TMPDIR`), so
+  a gate run leaves nothing in the worktree's source tree.
 - **Tests:** every change and every command gets a test; a bug fix gets a test that fails before the
   fix. A syntax change touches the parser, `spec/grammar.ebnf` and the tree-sitter grammar together.
 - **Formatting and lints:** `cargo fmt --all`; fix clippy warnings rather than silence them.
