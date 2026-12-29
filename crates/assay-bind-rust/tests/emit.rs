@@ -182,7 +182,7 @@ fn the_pricing_tests_compile() {
 /// mapping agree.
 #[test]
 fn stubs_and_tests_agree() {
-    let target = root().join("target/emit-check");
+    let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("emit-check");
     for (name, rel) in [
         ("pricing", "examples/pricing/options.assay"),
         ("shop", "examples/shop/checkout.assay"),
@@ -269,7 +269,7 @@ fn given_patterns_fix_the_variant_and_bind_its_names() {
     assert!(e.code.contains("let Filter::Ids(ids) = f.clone() else"), "{}", e.code);
     assert!(e.code.contains("let Pick::Many(xs, _) = p.clone() else"), "{}", e.code);
 
-    let target = root().join("target/emit-check");
+    let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("emit-check");
     let dir = target.join("crate-given-shape");
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::create_dir_all(dir.join("tests")).unwrap();
@@ -355,7 +355,7 @@ laws for xs: List<i64 @range(0..=1000)>, fs: List<f64>, x: i64, d: decimal {
     assert!(fs_fn.contains("sort_by(f64::total_cmp)"), "{fs_fn}");
 
     // Compile and run the generated crate to prove everything compiles and passes!
-    let target = root().join("target/emit-check");
+    let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("emit-check");
     let dir = target.join("crate-misc");
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::create_dir_all(dir.join("tests")).unwrap();
