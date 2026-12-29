@@ -27,7 +27,8 @@ fn plant(name: &str, spec: &str, module: &str) -> PathBuf {
 }
 
 fn conform(dir: &Path) -> (Option<i32>, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_assay")).args(["conform", "demo.assay"]).current_dir(dir).output().unwrap();
+    let o =
+        Command::new(env!("CARGO_BIN_EXE_assay")).args(["conform", "demo.assay"]).current_dir(dir).output().unwrap();
     (o.status.code(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
 }
 

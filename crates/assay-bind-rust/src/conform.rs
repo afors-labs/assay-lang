@@ -137,7 +137,14 @@ pub fn shim(m: &Module, o: &Options) -> Shim {
 /// what's missing and a second, without it, finds what differs.
 pub fn shim_without(m: &Module, o: &Options, skip: &[String]) -> Shim {
     let skip = skip.iter().map(|q| short(q).to_string()).collect();
-    let mut w = W { d: Defs::new(m), code: String::new(), probes: Vec::new(), n: 0, skip, modules: o.modules.iter().map(|(n, _)| n.clone()).collect() };
+    let mut w = W {
+        d: Defs::new(m),
+        code: String::new(),
+        probes: Vec::new(),
+        n: 0,
+        skip,
+        modules: o.modules.iter().map(|(n, _)| n.clone()).collect(),
+    };
     let package = m.types.first().map(|t| t.name.as_str()).or(m.ifaces.first().map(|i| i.name.as_str())).unwrap_or("");
     let _ = writeln!(
         w.code,

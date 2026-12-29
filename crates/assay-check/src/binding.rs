@@ -245,18 +245,16 @@ pub(crate) fn check(an: &Analysis, package: &Path, lang: &Name, entries: &[BindE
             }
             Ok(Some(kw)) => {
                 // A module can't implement a trait: `provides` on a component bound to one is wrong.
-                if kw == "component" && k.name == "module" {
-                    if provides(an, &pkg, &e.name.text) {
-                        push(
-                            e.kind.span,
-                            "C003",
-                            format!(
-                                "`{}` is bound to a module, which can't implement an interface: bind it with `type`, or drop its `provides`",
-                                e.name.text
-                            ),
-                            None,
-                        );
-                    }
+                if kw == "component" && k.name == "module" && provides(an, &pkg, &e.name.text) {
+                    push(
+                        e.kind.span,
+                        "C003",
+                        format!(
+                            "`{}` is bound to a module, which can't implement an interface: bind it with `type`, or drop its `provides`",
+                            e.name.text
+                        ),
+                        None,
+                    );
                 }
             }
         }
