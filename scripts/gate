@@ -66,8 +66,10 @@ step="tree-sitter"
 if [ -d "$ts/node_modules" ]; then
   echo "== $step"
   (cd "$ts" && npm test) || fail
-elif git rev-parse --verify -q origin/dev >/dev/null 2>&1 &&
-     [ -n "$(git diff --name-only origin/dev -- "$ts")" ]; then
+elif ! git rev-parse --verify -q origin/dev >/dev/null 2>&1; then
+  echo "notice: can't tell whether the grammar changed (no origin/dev); skipping tree-sitter"
+elif base=$(git merge-base origin/dev HEAD 2>/dev/null) &&
+     [ -n "$( { git diff --name-only "$base" -- "$ts"; git ls-files -o --exclude-standard -- "$ts"; } )" ]; then
   cannot "the grammar changed but $ts/node_modules is missing; run: (cd $ts && npm ci) (needs network)"
 else
   echo "notice: $ts/node_modules not installed and the grammar is unchanged; skipping tree-sitter"
