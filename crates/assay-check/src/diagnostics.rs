@@ -285,12 +285,42 @@ impl<'a> Checker<'a> {
         if a.name.text == "allow" {
             self.allow(a);
         }
-        if a.name.text == "unimplemented" && unimplemented_level(a).is_none() {
+        if a.name.text == "unimplemented" {
+            if unimplemented_level(a).is_none() {
+                self.push(
+                    a.span,
+                    Severity::Error,
+                    "N010",
+                    "`@unimplemented` takes one level: `@unimplemented(info)`, `(warning)` or `(error)`".into(),
+                );
+            }
+        } else if let Some(v) = vocab().attribute(&a.name.text).filter(|v| !v.values.is_empty()) {
+            self.attr_values(a, &v.values);
+        }
+    }
+
+    /// N010: an argument without a name must be one of the attribute's `values`
+    /// (`@ordering(bogus)`).
+    fn attr_values(&mut self, a: &Attr, values: &[String]) {
+        for arg in a.args.as_deref().unwrap_or(&[]).iter().filter(|g| g.name.is_none()) {
+            let given = match &arg.value.kind {
+                ExprKind::Path(p) if p.segs.len() == 1 => Some(p.text()),
+                _ => None,
+            };
+            if given.as_ref().is_some_and(|g| values.contains(g)) {
+                continue;
+            }
+            let list: Vec<String> = values.iter().map(|v| format!("`{v}`")).collect();
             self.push(
-                a.span,
+                arg.value.span,
                 Severity::Error,
                 "N010",
-                "`@unimplemented` takes one level: `@unimplemented(info)`, `(warning)` or `(error)`".into(),
+                format!(
+                    "`@{}` takes {}, not {}",
+                    a.name.text,
+                    list.join(", "),
+                    given.map_or("this".into(), |g| format!("`{g}`"))
+                ),
             );
         }
     }

@@ -6,6 +6,10 @@ use std::process::{Command, Output};
 
 /// `Shop` has code; `Later` and `Soon` don't yet.
 fn plant(name: &str, check: &str, spec: &str) -> PathBuf {
+    plant_code(name, check, spec, "pub struct Shop;\n")
+}
+
+fn plant_code(name: &str, check: &str, spec: &str, lib: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("unimplemented").join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("code/src")).unwrap();
@@ -17,7 +21,7 @@ fn plant(name: &str, check: &str, spec: &str) -> PathBuf {
         "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
-    std::fs::write(dir.join("code/src/lib.rs"), "pub struct Shop;\n").unwrap();
+    std::fs::write(dir.join("code/src/lib.rs"), lib).unwrap();
     dir
 }
 
@@ -80,4 +84,17 @@ fn it_describes_components_and_interfaces_only() {
     let (code, out) = run(&dir, "check");
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("N007") && out.contains("@unimplemented"), "{out}");
+}
+
+/// The override reaches an interface's operations, not only the whole item: `go` has code, `later`
+/// doesn't, and only `later` is planned.
+#[test]
+fn an_interface_override_reaches_its_operations() {
+    let spec = "component Shop {}\ninterface Api @unimplemented(error) { fn go() fn later() }\n";
+    let lib = "pub struct Shop;\npub trait Api {\n    fn go(&self);\n}\n";
+    let dir = plant_code("interface", "", spec, lib);
+    let (code, out) = run(&dir, "conform");
+    assert_eq!(code, Some(1), "{out}");
+    let later = out.split("\n\n").find(|b| b.contains("later")).unwrap_or_else(|| panic!("{out}"));
+    assert!(later.starts_with("error[C001]"), "{out}");
 }
