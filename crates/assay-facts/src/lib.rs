@@ -36,6 +36,30 @@ pub enum CodeKind {
     Trait,
 }
 
+/// How far code outside its own module can name an item, as declared (not narrowed by a
+/// private module around it).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    /// `pub`.
+    Public,
+    /// `pub(crate)`, `pub(super)`, `pub(in path)`.
+    Crate,
+    /// No modifier, or `pub(self)`.
+    #[default]
+    Private,
+}
+
+impl Visibility {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Visibility::Public => "pub",
+            Visibility::Crate => "pub(crate)",
+            Visibility::Private => "private",
+        }
+    }
+}
+
 /// A type or trait the code declares.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct CodeItem {
@@ -46,6 +70,8 @@ pub struct CodeItem {
     pub module: String,
     pub kind: CodeKind,
     pub at: Loc,
+    #[serde(default)]
+    pub visibility: Visibility,
 }
 
 /// A function or method.
@@ -63,6 +89,9 @@ pub struct Function {
     pub implements: Option<String>,
     pub is_async: bool,
     pub at: Loc,
+    /// A method of a trait, or of a trait implementation, has its trait's or type's visibility.
+    #[serde(default)]
+    pub visibility: Visibility,
     /// What it refers to in the code itself: functions it calls, types and traits it names.
     pub refs: Vec<Ref>,
     /// The effects it has directly.

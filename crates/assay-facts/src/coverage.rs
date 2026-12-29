@@ -53,6 +53,8 @@ pub struct Part {
     pub kind: PartKind,
     pub module: String,
     pub at: Loc,
+    /// As declared: `pub`, `pub(crate)` or private.
+    pub visibility: Visibility,
     pub status: Status,
     /// Covered: the spec name that covers it. Reached: the covered code that first uses it.
     /// Not covered: other code that uses it (not covered either), if any.
@@ -87,6 +89,26 @@ impl Coverage {
     /// How many types and traits (`functions` false) or functions have each status.
     pub fn count(&self, functions: bool, status: Status) -> usize {
         self.parts.iter().filter(|p| (p.kind == PartKind::Function) == functions && p.status == status).count()
+    }
+
+    /// The public types, traits and functions (`pub`), and the share of them the spec covers or
+    /// reaches, as a percentage. 100 when the code has none.
+    pub fn public_percent(&self) -> (usize, usize, f64) {
+        let public: Vec<&Part> = self.parts.iter().filter(|p| p.visibility == Visibility::Public).collect();
+        let done = public.iter().filter(|p| p.status != Status::NotCovered).count();
+        let pct = if public.is_empty() { 100.0 } else { done as f64 * 100.0 / public.len() as f64 };
+        (done, public.len(), pct)
+    }
+
+    /// The public parts that are neither covered nor reached, in the order the code has them.
+    pub fn uncovered_public(&self) -> Vec<&Part> {
+        let mut v: Vec<&Part> = self
+            .parts
+            .iter()
+            .filter(|p| p.visibility == Visibility::Public && p.status == Status::NotCovered)
+            .collect();
+        v.sort_by(|a, b| a.at.cmp(&b.at));
+        v
     }
 }
 
@@ -286,6 +308,7 @@ pub fn coverage(specs: &[&Spec], facts: &Facts) -> Coverage {
             kind,
             module: x.module.clone(),
             at: x.at.clone(),
+            visibility: x.visibility,
             status,
             by,
             owner: None,
@@ -301,6 +324,7 @@ pub fn coverage(specs: &[&Spec], facts: &Facts) -> Coverage {
             kind: PartKind::Function,
             module: f.module.clone(),
             at: f.at.clone(),
+            visibility: f.visibility,
             status,
             by,
             owner: owner_of[k].map(|o| items[o].id.clone()),

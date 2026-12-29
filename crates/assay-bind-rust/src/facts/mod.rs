@@ -19,7 +19,7 @@ pub mod effects;
 pub mod scip;
 pub mod syntax;
 
-use assay_facts::{CodeItem, CodeKind, Facts, Function, Loc, Ref, Scope, Use};
+use assay_facts::{CodeItem, CodeKind, Facts, Function, Loc, Ref, Scope, Use, Visibility};
 use std::path::Path;
 use syntax::Pos;
 
@@ -29,13 +29,24 @@ pub fn extract(dir: &Path, package: &str) -> Result<Facts, String> {
     let docs = scip::decode(&index)?;
     let package = package.replace('-', "_");
     let mut facts = Facts { language: "rust".into(), package: package.clone(), ..Facts::default() };
+    let mut inherit: Vec<String> = Vec::new();
     for d in &docs {
         if !in_scope(&d.path) {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(dir.join(&d.path)) else { continue };
         let syn = syntax::read(&text).map_err(|e| format!("{}: {e}", d.path))?;
-        document(d, &syn, &package, &mut facts);
+        document(d, &syn, &package, &mut facts, &mut inherit);
+    }
+    // A trait's methods, and a trait implementation's, are as visible as the trait or the type.
+    let seen: std::collections::HashSet<&str> = inherit.iter().map(String::as_str).collect();
+    let owners: Vec<(String, String, Visibility)> =
+        facts.items.iter().map(|i| (i.name.clone(), i.module.clone(), i.visibility)).collect();
+    for f in facts.functions.iter_mut().filter(|f| seen.contains(f.id.as_str())) {
+        let Some(o) = f.owner.as_deref() else { continue };
+        let own =
+            owners.iter().find(|(n, m, _)| n == o && *m == f.module).or_else(|| owners.iter().find(|(n, ..)| n == o));
+        f.visibility = own.map(|&(.., v)| v).unwrap_or_default();
     }
     Ok(facts)
 }
@@ -65,7 +76,7 @@ fn innermost(fns: &[Reading], p: Pos) -> Option<usize> {
     fns.iter().enumerate().filter(|(_, r)| within(p, r.range)).max_by_key(|(_, r)| r.range.0).map(|(i, _)| i)
 }
 
-fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut Facts) {
+fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut Facts, inherit: &mut Vec<String>) {
     let loc = |p: Pos| Loc { file: d.path.clone(), line: p.0 + 1, col: p.1 + 1 };
     let in_test = |p: Pos| syn.tests.iter().any(|&r| within(p, r));
     // Functions, and the ranges they cover.
@@ -91,10 +102,14 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
                 implements,
                 is_async,
                 at: loc(o.start),
+                visibility: syn.vis.iter().find(|&&(p, _)| p == o.start).map(|&(_, v)| v).unwrap_or_default(),
                 refs: Vec::new(),
                 uses: Vec::new(),
                 scopes: Vec::new(),
             };
+            if syn.inherits.contains(&o.start) {
+                inherit.push(f.id.clone());
+            }
             fns.push(Reading { f, range, refs: Vec::new(), uses: Vec::new() });
         } else if matches!(sym.descs.last(), Some(scip::Desc::Type(n)) if n != "impl")
             && sym.descs[..sym.descs.len() - 1].iter().all(|x| matches!(x, scip::Desc::Namespace(_)))
@@ -109,6 +124,7 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
                 module: sym.module(),
                 kind,
                 at: loc(o.start),
+                visibility: syn.vis.iter().find(|&&(p, _)| p == o.start).map(|&(_, v)| v).unwrap_or_default(),
             });
         }
     }

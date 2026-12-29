@@ -51,6 +51,7 @@ fn func(id: &str, name: &str, module: &str, owner: Option<&str>) -> Function {
         owner: owner.map(Into::into),
         implements: None,
         is_async: false,
+        visibility: Visibility::Public,
         at: at(1),
         refs: Vec::new(),
         uses: Vec::new(),
@@ -71,6 +72,7 @@ fn facts() -> Facts {
         module: module.into(),
         kind: CodeKind::Type,
         at: at(1),
+        visibility: Visibility::Public,
     };
     let mut handle = func("Api::handle", "Api::handle", "", Some("Api"));
     handle.refs.push(Ref { to: "shop::Shop::place".into(), at: at(10) });

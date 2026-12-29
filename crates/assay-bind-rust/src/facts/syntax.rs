@@ -5,6 +5,17 @@ use proc_macro2::{TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
+use assay_facts::Visibility;
+
+fn visibility(v: &syn::Visibility) -> Visibility {
+    match v {
+        syn::Visibility::Public(_) => Visibility::Public,
+        syn::Visibility::Restricted(r) if r.path.is_ident("self") => Visibility::Private,
+        syn::Visibility::Restricted(_) => Visibility::Crate,
+        syn::Visibility::Inherited => Visibility::Private,
+    }
+}
+
 /// A 0-based line, and a column in UTF-8 bytes, as SCIP counts them.
 pub type Pos = (u32, u32);
 
@@ -13,6 +24,10 @@ pub struct Syntax {
     /// Every function's name, and whether it is `async`.
     pub fns: Vec<(Pos, bool)>,
     pub awaits: Vec<Pos>,
+    /// Where each function, struct, enum, union and trait is named, and how it is declared.
+    pub vis: Vec<(Pos, Visibility)>,
+    /// Functions with no visibility of their own: a trait's methods, and a trait implementation's.
+    pub inherits: Vec<Pos>,
     /// Method calls that may take a lock or open a transaction; the index says which.
     pub calls: Vec<Call>,
     /// Async bodies: `async fn`, `async { … }`, `async ||`.
@@ -76,8 +91,14 @@ const OFFLOADS: &[&str] = &["spawn_blocking", "block_in_place", "spawn", "scope"
 pub fn read(text: &str) -> Result<Syntax, String> {
     let file = syn::parse_file(text).map_err(|e| e.to_string())?;
     let lines: Vec<&str> = text.lines().collect();
-    let mut v =
-        Visitor { lines, out: Syntax::default(), stmt_end: Vec::new(), block_end: Vec::new(), binding: Vec::new() };
+    let mut v = Visitor {
+        lines,
+        out: Syntax::default(),
+        stmt_end: Vec::new(),
+        block_end: Vec::new(),
+        binding: Vec::new(),
+        in_trait_impl: false,
+    };
     v.visit_file(&file);
     Ok(v.out)
 }
@@ -88,6 +109,7 @@ struct Visitor<'a> {
     stmt_end: Vec<Pos>,
     block_end: Vec<Pos>,
     binding: Vec<Option<(String, Pos)>>,
+    in_trait_impl: bool,
 }
 
 impl Visitor<'_> {
@@ -96,6 +118,11 @@ impl Visitor<'_> {
         let text = self.lines.get(line).copied().unwrap_or("");
         let byte = text.char_indices().nth(lc.column).map(|(b, _)| b).unwrap_or(text.len());
         (line as u32, byte as u32)
+    }
+
+    fn named(&mut self, ident: &syn::Ident, vis: &syn::Visibility) {
+        let at = self.pos(ident.span().start());
+        self.out.vis.push((at, visibility(vis)));
     }
 
     fn range(&self, s: proc_macro2::Span) -> (Pos, Pos) {
@@ -113,6 +140,7 @@ impl Visitor<'_> {
 
     fn function(
         &mut self,
+        vis: Option<&syn::Visibility>,
         attrs: &[syn::Attribute],
         sig: &syn::Signature,
         body: Option<&syn::Block>,
@@ -120,6 +148,10 @@ impl Visitor<'_> {
     ) {
         let name = self.pos(sig.ident.span().start());
         self.out.fns.push((name, sig.asyncness.is_some()));
+        match vis {
+            Some(v) => self.out.vis.push((name, visibility(v))),
+            None => self.out.inherits.push(name),
+        }
         if Self::is_test(attrs) {
             self.out.tests.push(self.range(span));
         }
@@ -175,17 +207,45 @@ fn single_ident(e: &syn::Expr) -> Option<String> {
 
 impl<'ast> Visit<'ast> for Visitor<'_> {
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-        self.function(&f.attrs, &f.sig, Some(&f.block), f.span());
+        self.function(Some(&f.vis), &f.attrs, &f.sig, Some(&f.block), f.span());
         visit::visit_item_fn(self, f);
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        self.function(&f.attrs, &f.sig, Some(&f.block), f.span());
+        // `impl Trait for T { fn … }` takes its visibility from the trait and the type.
+        let v = if self.in_trait_impl { None } else { Some(&f.vis) };
+        self.function(v, &f.attrs, &f.sig, Some(&f.block), f.span());
         visit::visit_impl_item_fn(self, f);
     }
 
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        let before = std::mem::replace(&mut self.in_trait_impl, i.trait_.is_some());
+        visit::visit_item_impl(self, i);
+        self.in_trait_impl = before;
+    }
+
+    fn visit_item_struct(&mut self, i: &'ast syn::ItemStruct) {
+        self.named(&i.ident, &i.vis);
+        visit::visit_item_struct(self, i);
+    }
+
+    fn visit_item_enum(&mut self, i: &'ast syn::ItemEnum) {
+        self.named(&i.ident, &i.vis);
+        visit::visit_item_enum(self, i);
+    }
+
+    fn visit_item_union(&mut self, i: &'ast syn::ItemUnion) {
+        self.named(&i.ident, &i.vis);
+        visit::visit_item_union(self, i);
+    }
+
+    fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
+        self.named(&i.ident, &i.vis);
+        visit::visit_item_trait(self, i);
+    }
+
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
-        self.function(&f.attrs, &f.sig, f.default.as_ref(), f.span());
+        self.function(None, &f.attrs, &f.sig, f.default.as_ref(), f.span());
         visit::visit_trait_item_fn(self, f);
     }
 

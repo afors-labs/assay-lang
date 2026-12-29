@@ -44,6 +44,7 @@ fn func(name: &str, module: &str, owner: Option<&str>, implements: Option<&str>,
         owner: owner.map(Into::into),
         implements: implements.map(Into::into),
         is_async: false,
+        visibility: Visibility::Public,
         at: at(line),
         refs: Vec::new(),
         uses: Vec::new(),
@@ -62,6 +63,7 @@ fn facts() -> Facts {
         module: module.into(),
         kind,
         at: at(line),
+        visibility: Visibility::Public,
     };
     let items = vec![
         item("Line", "", CodeKind::Type, 1),
@@ -187,4 +189,41 @@ fn the_same_code_under_two_specs_is_covered_once() {
     assert_eq!(status(&c, "Audit::flush"), (Status::Covered, "Audit".into()));
     // What Audit's code calls is reached now.
     assert_eq!(status(&c, "send"), (Status::Reached, "Audit::flush".into()));
+}
+
+#[test]
+fn the_public_share_ignores_private_code() {
+    let mut f = facts();
+    let all = covered(&f);
+    let uncovered: Vec<&str> = all.uncovered_public().iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(uncovered, vec!["Discount", "Audit", "send", "Audit::flush", "purge"]);
+    let (done, total, pct) = all.public_percent();
+    assert_eq!(total, all.parts.len());
+    assert_eq!(done, total - 5);
+    assert!((pct - done as f64 * 100.0 / total as f64).abs() < 1e-9);
+
+    // Private and `pub(crate)` code that no covered code uses changes nothing about the public share.
+    for it in f.items.iter_mut().filter(|i| i.name == "Audit") {
+        it.visibility = Visibility::Private;
+    }
+    for func in f.functions.iter_mut().filter(|x| ["Audit::flush", "purge"].contains(&x.name.as_str())) {
+        func.visibility = if func.name == "purge" { Visibility::Crate } else { Visibility::Private };
+    }
+    let c = covered(&f);
+    let uncovered: Vec<&str> = c.uncovered_public().iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(uncovered, vec!["Discount", "send"]);
+    let (done2, total2, pct2) = c.public_percent();
+    assert_eq!((done2, total2), (done, total - 3));
+    assert!(pct2 > pct);
+    // The part carries what it was declared as, for the report and the JSON.
+    let vis = |n: &str| c.parts.iter().find(|p| p.name == n).unwrap().visibility;
+    assert_eq!((vis("Audit"), vis("purge"), vis("send")), (Visibility::Private, Visibility::Crate, Visibility::Public));
+}
+
+#[test]
+fn no_public_code_is_fully_covered() {
+    let mut f = facts();
+    f.items.iter_mut().for_each(|i| i.visibility = Visibility::Private);
+    f.functions.iter_mut().for_each(|i| i.visibility = Visibility::Private);
+    assert_eq!(covered(&f).public_percent(), (0, 0, 100.0));
 }

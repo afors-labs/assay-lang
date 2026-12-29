@@ -10,6 +10,7 @@ use assay_check::{Project, Workspace};
 use assay_graph::contract_map::{self, contract_map, ContractMap};
 use assay_graph::flow::{self, Flow};
 use assay_graph::system_map::system_map;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -53,6 +54,9 @@ const USAGE: &str = "usage:
                                  it names, what that code uses, and what neither (with its effects)
       --crate-dir DIR            the crate, if no `bind … = rust(\"DIR\")` block names it
       --all                      list every type, trait and function, not only what isn't covered
+      --min PERCENT              exit 1 and list the uncovered public items if less than PERCENT
+                                 (0-100) of the `pub` ones are covered or reached (default:
+                                 `[check] coverage_min` in assay.toml)
       --format F                 text (default), json
   assay fmt [file-or-dir]...     format .assay files in place (default: .)
       --check                    only list the files that would change; exit 1 if any
@@ -581,8 +585,18 @@ fn lowered_with(paths: &[String], cmd: &str, all: bool, dir: Option<&Path>) -> R
                 Some(assay_check::project::Level::Warning) => Severity::Warning,
                 _ => Severity::Info,
             };
+            let coverage_min = proj.manifest.check.as_ref().and_then(|c| c.coverage_min).map(|m| m.0);
             let rules = assay_facts::rules::read(&proj.an, &files, rust.as_ref());
-            Lowered { module, rust, crate_dir, locs: conform::spec_locations(&proj.an, &files), unimplemented, rules }
+            Lowered {
+                module,
+                rust,
+                crate_dir,
+                locs: conform::spec_locations(&proj.an, &files),
+                unimplemented,
+                coverage_min,
+                item_unimplemented: conform::item_levels(&proj.an, &files),
+                rules,
+            }
         })
         .collect())
 }
@@ -612,6 +626,10 @@ struct Lowered {
     locs: Vec<conform::SpecLoc>,
     /// How to report what's planned (`[check] unimplemented`, default info).
     unimplemented: Severity,
+    /// `[check] coverage_min`, as a percentage.
+    coverage_min: Option<f64>,
+    /// Items with their own `@unimplemented(level)`, by qualified name.
+    item_unimplemented: HashMap<String, Severity>,
     /// The `rules` entries and `effects` lines, to check against facts read from the code.
     rules: assay_facts::rules::Spec,
 }

@@ -7,6 +7,7 @@ use super::*;
 use assay_bind_rust::conform::{classify, shim, shim_without, CompileError, Finding, Status};
 use assay_check::{Analysis, FileId};
 use assay_syntax::ast::{ItemKind, Member, Stmt};
+use std::collections::HashMap;
 
 /// Where an item, or one of its members, is declared.
 pub struct SpecLoc {
@@ -16,6 +17,28 @@ pub struct SpecLoc {
     line: usize,
     col: usize,
     source: String,
+}
+
+/// The items of `files` with an `@unimplemented(level)` of their own, by qualified name.
+pub fn item_levels(an: &Analysis, files: &[FileId]) -> HashMap<String, Severity> {
+    let mut out = HashMap::new();
+    for &f in files {
+        let fd = an.file(f);
+        for item in &fd.parse.file.items {
+            let (Some(name), Some(level)) = (
+                item.kind.name(),
+                item.attrs
+                    .iter()
+                    .find(|a| a.name.text == "unimplemented")
+                    .and_then(assay_check::diagnostics::unimplemented_level),
+            ) else {
+                continue;
+            };
+            let q = if fd.package.is_empty() { name.text.clone() } else { format!("{}::{}", fd.package, name.text) };
+            out.insert(q, level);
+        }
+    }
+    out
 }
 
 /// Every named item of `files`, and its fields, variants, operations, parameters and provided
@@ -270,7 +293,7 @@ pub fn report(l: &Lowered, items: &[String], findings: &[Finding]) -> bool {
     let mut failed = false;
     for f in findings {
         let (sev, code) = match f.status {
-            Status::Planned => (l.unimplemented, "C001"),
+            Status::Planned => (l.item_unimplemented.get(&f.item).copied().unwrap_or(l.unimplemented), "C001"),
             Status::Differs => (Severity::Error, "C004"),
             Status::More => (Severity::Info, "C005"),
         };
