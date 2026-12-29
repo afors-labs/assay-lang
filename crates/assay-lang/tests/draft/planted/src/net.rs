@@ -10,3 +10,8 @@ pub fn ping(host: &str) -> bool {
 pub fn pure(a: u32, b: u32) -> u32 {
     a + b
 }
+
+/// Its only `std` type is in a signature.
+pub fn wait(d: std::time::Instant) -> bool {
+    d.elapsed().as_secs() > 0
+}

@@ -179,6 +179,10 @@ fn a_planted_crate_is_drafted_with_what_the_spec_can_say_and_comments_for_the_re
     has("Net = module(\"planted::net\")");
     has("// observed effects: blocks, clock, net\n    fn ping(host: string) -> bool");
     has("// observed effects: none\n    fn pure(a: u32, b: u32) -> u32");
+    // A `std` type only a module's function uses is declared too.
+    has("type Instant\n");
+    has("Instant = type(\"std::time::Instant\")");
+    has("fn wait(d: Instant) -> bool");
     has("component Planted {");
     has("// fn spawn_all: not written (parameter `label: impl Into<String>` has no spelling)");
     assert_clean(&dir);
