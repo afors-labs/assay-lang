@@ -117,22 +117,36 @@ function's name, since its own modules move between releases:
 effect names the tables (reference §5.1):
 
 - A call with a **string literal** argument (`query("…")`, `conn.execute("…", p)`, `query!("…")`,
-  `r#"…"#`) is scanned, case-insensitively, skipping comments and string literals. `INSERT INTO t`,
+  `r#"…"#`) given to a SQL client (`sqlx`, `postgres`, `tokio-postgres`, `deadpool-postgres`,
+  `rusqlite`, `diesel::sql_query`, `sea-orm`'s `Statement`) is scanned, case-insensitively, skipping
+  comments and string literals. The SQL is the first argument (the second of `Statement::from_string`);
+  if that isn't a literal the call is `db`, whatever other literals it has. The strings of
+  `mongodb`, `redis` and `sled` (keys, collections) are never scanned: those calls are `db`. `INSERT INTO t`,
   `UPDATE t`, `DELETE FROM t`, `MERGE INTO t` and `REPLACE INTO t` are `db.write(t)`; `FROM t` and
   `JOIN t` (also `USING t` of a `DELETE` or `MERGE`) are `db.read(t)`. `UPDATE t SET a = …` is
   `db.write(t.a)`; every other column form (`INSERT INTO t (a, b)`) stays `db.write(t)`. Quoted names
-  (`"t"`, `` `t` ``, `[t]`) are read as written; unquoted ones are folded to lower case; `schema.t`
-  is `t`. This is a scanner for those keywords, not a SQL parser.
+  (`"t"`, `` `t` ``, `[t]`) are read as written; unquoted ones are folded to lower case. A
+  **schema-qualified** name (`audit.orders`) is unreadable, so any table: schemas are not yet
+  supported. This is a scanner for those keywords, not a SQL parser.
+- The dialect isn't known, so text that one dialect would read differently from another is
+  unreadable: a `\` in a string, a `#`, a `--` not followed by white space, a nested `/*`, `/*! … */`.
+  So is a write keyword in a form the scanner doesn't fully know (`UPDATE LOW_PRIORITY t`,
+  `UPDATE a, b SET …`, `DELETE FROM a, b`, `SELECT … INTO t`, `REPLACE t …`, `MERGE` without `INTO`),
+  a `FROM` list it can't follow, and a name such as `U&"…"`.
+- SQL **functions, procedures and triggers are out of scope**: `SELECT purge_orders() FROM a` is
+  `db.read(a)`, and what the function's body does isn't seen.
 - The calls chained on that statement (`.bind(x)`, `.execute(&pool)`, `.fetch_all(&pool)`) add
-  nothing, and neither does a string given to `bind…` (a value, not SQL).
+  nothing, and neither does a string given to `bind…` (a value, not SQL). That holds only when the
+  chain starts at the call that was given the SQL: `connect("postgres://…")?.execute(&sql)` is `db`.
 - Calls that only open or close (`begin`, `commit`, `rollback`, `connect`, `acquire`, `close`, `open`, …)
-  and have no SQL are `db.connect`: not a table, allowed by any `effects` entry that starts with `db`.
+  and have no SQL are `db.connect`: not a table, allowed by any `effects` entry for `db`.
 - **Anything else stays `db`, any table, and fails closed:** SQL built at runtime (`format!`,
   concatenation, a variable, a constant), a literal the scanner can't read as one of those statements
   (DDL, `TRUNCATE`, `COPY`, `CALL`, a table named by a placeholder, a table function), or a call through a
   query builder or ORM. Such a site is never read as "no write": it breaks
-  `effects db.write(orders)` and matches `only_effect(Outbox, db.write(outbox))`, and an entry that
-  names no table (`effects db`, `db.read`) still allows it. Each is listed in the facts' `notes`
+  `effects db.write(orders)` and matches `only_effect(Outbox, db.write(outbox))`. Only a bare `db`,
+  or a bare `db.read` together with a bare `db.write`, allows it; `effects db.read` alone does not.
+  Each is listed in the facts' `notes`
   (`assay coverage`, `assay rules --facts`) as "may touch any table", with where and why.
 
 A function's effects include those of what it calls, when the call is static: a function, an
