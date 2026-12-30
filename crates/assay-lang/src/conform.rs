@@ -21,6 +21,11 @@ pub struct SpecLoc {
     source: String,
 }
 
+/// Where the item `name` (qualified) is declared: its file and line.
+pub fn item_site(locs: &[SpecLoc], name: &str) -> Option<(PathBuf, usize)> {
+    locs.iter().find(|l| l.item == name && l.member.is_none()).map(|l| (l.path.clone(), l.line))
+}
+
 /// The items of `files` with an `@unimplemented(level)` of their own, by qualified name.
 pub fn item_levels(an: &Analysis, files: &[FileId]) -> HashMap<String, Severity> {
     let mut out = HashMap::new();

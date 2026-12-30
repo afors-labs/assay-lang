@@ -339,9 +339,74 @@ fn words(e: &Expr) -> Option<String> {
     }
 }
 
+/// What `assay diff` reads of an entry (reference §16): the same entries as [`Spec::check`],
+/// said in plain words.
+#[derive(Clone, Debug)]
+pub struct EntryView {
+    /// The entry's name: a `rules` entry's own, or `Item_effects` / `Item_op_effects`.
+    pub name: String,
+    pub at: SpecAt,
+    pub detail: Detail,
+}
+
+/// What an [`EntryView`] says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Detail {
+    Rule {
+        /// The rule's predicate (`never_uses`).
+        pred: Option<String>,
+        /// Its positional arguments, as written.
+        args: Vec<String>,
+        scope: Option<String>,
+        via: Vec<String>,
+        /// The `except { … }` paths, as written.
+        except: Vec<String>,
+    },
+    Effects {
+        /// The component, interface or external the line is in.
+        item: String,
+        /// The operation, for an operation's own line.
+        op: Option<String>,
+        /// `effects none`.
+        none: bool,
+        /// The effects the line allows (empty for `none`).
+        allowed: Vec<String>,
+    },
+}
+
 impl Spec {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// The entries, for `assay diff`.
+    pub fn entry_views(&self) -> Vec<EntryView> {
+        self.entries
+            .iter()
+            .map(|e| match e {
+                Entry::Rule { name, at, pred, args, scope, via, except } => EntryView {
+                    name: name.clone(),
+                    at: at.clone(),
+                    detail: Detail::Rule {
+                        pred: pred.clone(),
+                        args: args.iter().map(|a| a.shown().to_string()).collect(),
+                        scope: scope.clone(),
+                        via: via.iter().map(|x| x.whole.clone()).collect(),
+                        except: except.iter().map(|x| x.whole.clone()).collect(),
+                    },
+                },
+                Entry::Effects { name, at, item, op, none, allowed, .. } => EntryView {
+                    name: name.clone(),
+                    at: at.clone(),
+                    detail: Detail::Effects {
+                        item: item.clone(),
+                        op: op.clone(),
+                        none: *none,
+                        allowed: allowed.clone(),
+                    },
+                },
+            })
+            .collect()
     }
 
     /// Check every entry against the facts, or report them all unchecked with the reason the
