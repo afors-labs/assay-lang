@@ -672,11 +672,18 @@ test` with the other checks), each entry by its name (§8.7):
 - `never_uses(A, B)`: A's code doesn't refer to B's; for a store, A has no database access.
 - `layers(A, B, …)`, top first: no layer's code refers to a layer above it.
 - `only_effect(A, e)`: no code outside A has effect `e` itself.
+- `only_via(A, B, via: [X, …])`: every reference from A's code to B's goes through a listed X.
+  A reference is through X when the referring function is in X's code (X is a component, and
+  the call is made from it), or when what it refers to is X itself (`B::op`, an operation or
+  type of B). Any other reference from A to B is a violation, reported at its site with what
+  it reached; a path A → helper in A → B is one, at the helper's reference. For a store B,
+  A's direct database access is the reference. A reference through a trait object or a
+  generic bound isn't followed, as for `never_uses`: only static calls and uses are seen.
 
 A site in code an `except` names (`C` for all of component `C`, `C::f` for its function `f`)
 is excepted, and an entry whose every site is excepted is **excepted**. An entry about a
-component the code doesn't have yet is **planned**. `only_via` and `every_declares` aren't
-checked against code yet, and are reported **unchecked**.
+component the code doesn't have yet is **planned**. `every_declares` isn't
+checked against code yet, and is reported **unchecked**.
 
 **Budgets** are threshold checks under load, with a margin. They are **not deterministic** and
 are reported in their own category:

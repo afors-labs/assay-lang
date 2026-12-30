@@ -151,6 +151,17 @@ fn the_examples_pass_a_full_gate() {
     }
 }
 
+/// `only_via` in the shop example is checked against its code: held, not unchecked.
+#[test]
+fn only_via_in_the_shop_example_holds() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let o = assay(&root, &["rules", "examples/shop/checkout.assay"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(out.contains("holds      relay_not_payments"), "{out}");
+    assert!(!out.contains("unchecked  relay_not_payments"), "{out}");
+}
+
 /// The visibility of each named part, from `--format json`.
 fn visibilities(dir: &Path) -> std::collections::BTreeMap<String, String> {
     let o = assay(dir, &["coverage", "demo.assay", "--format", "json"]);
