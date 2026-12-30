@@ -69,6 +69,7 @@ fn facts(net_calls_root: bool) -> Facts {
         items: vec![item("Top", ""), item("Wire", "net")],
         functions: vec![top, call],
         notes: Vec::new(),
+        unread_modules: Vec::new(),
     }
 }
 

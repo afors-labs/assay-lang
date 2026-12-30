@@ -31,6 +31,11 @@ pub struct Facts {
     /// counts as private).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// Modules whose items the binding couldn't place (the index doesn't know the `mod`, say a
+    /// macro made it). Their items count as private for everything but the coverage minimum, which
+    /// counts them as public so they can't lift it (fail closed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread_modules: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]

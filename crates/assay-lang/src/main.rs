@@ -865,12 +865,28 @@ fn test(args: &[String]) -> ExitCode {
         let mut found = test_findings(&modules, &results, &statics, &dir);
         found.sort_by(|a, b| (&a.path, a.line, a.code).cmp(&(&b.path, b.line, b.code)));
         match format {
-            Format::Sarif => report::print(&report::sarif("test", &found)),
+            Format::Sarif => {
+                let mut doc = report::sarif("test", &found);
+                if added > 0 {
+                    doc["runs"][0]["properties"]["corpus_added"] = added.into();
+                }
+                report::print(&doc);
+            }
             _ => {
                 let rows: Vec<serde_json::Value> =
                     results.iter().map(|(n, s)| serde_json::json!({ "name": n, "status": s })).collect();
-                report::print(&report::json_with(serde_json::json!({ "results": rows }), &found));
+                report::print(&report::json_with(
+                    serde_json::json!({ "results": rows, "corpus_added": added }),
+                    &found,
+                ));
             }
+        }
+        // Machine formats keep the notice the text format prints: on stderr, and as a field above.
+        if added > 0 {
+            eprintln!(
+                "{added} new counterexample(s) added to {}: commit it, so every run replays them",
+                corpus.display()
+            );
         }
         return if failed_run {
             ExitCode::from(1)

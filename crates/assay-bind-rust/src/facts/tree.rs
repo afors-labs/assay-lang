@@ -356,11 +356,10 @@ impl Tree {
             f.visibility = capped(&f.at.file, &f.module, v);
         }
         facts.notes.extend(self.notes.iter().cloned());
-        facts.notes.extend(
-            unknown
-                .into_iter()
-                .map(|m| format!("module `{m}` isn't in the index: its items count as private (not `pub`)")),
-        );
+        facts.notes.extend(unknown.iter().map(|m| {
+            format!("module `{m}` isn't in the index: its items count as private (not `pub`), but as public for `coverage --min`")
+        }));
+        facts.unread_modules = unknown.into_iter().collect();
     }
 }
 
@@ -407,6 +406,7 @@ mod tests {
         assert_eq!(v, [Visibility::Public, Visibility::Private, Visibility::Public]);
         assert_eq!(facts.notes.len(), 1, "{:?}", facts.notes);
         assert!(facts.notes[0].contains("`ghost`") && facts.notes[0].contains("private"), "{:?}", facts.notes);
+        assert_eq!(facts.unread_modules, ["ghost"]);
     }
 
     #[test]

@@ -223,6 +223,27 @@ fn the_public_share_ignores_private_code() {
 }
 
 #[test]
+fn items_in_a_module_the_binding_could_not_read_count_against_the_minimum() {
+    // A macro-made `pub mod` full of uncovered public items reads as private; the share of public
+    // items must not rise because of it (fail closed), while the part keeps its private visibility.
+    let mut f = facts();
+    f.items.iter_mut().for_each(|i| i.visibility = Visibility::Private);
+    f.functions.iter_mut().for_each(|i| i.visibility = Visibility::Private);
+    assert_eq!(covered(&f).public_percent(), (0, 0, 100.0));
+    f.unread_modules = vec!["admin".into()];
+    let c = covered(&f);
+    let (done, total, pct) = c.public_percent();
+    let names: Vec<&str> = c.uncovered_public().iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, vec!["Audit", "Audit::flush", "purge"]);
+    assert_eq!((done, total), (0, 3));
+    assert!(pct < 100.0);
+    assert!(c.parts.iter().filter(|p| p.module == "admin").all(|p| p.visibility == Visibility::Private));
+    // Only that module and what is under it: `administrator` is not `admin`.
+    f.unread_modules = vec!["adm".into()];
+    assert_eq!(covered(&f).public_percent(), (0, 0, 100.0));
+}
+
+#[test]
 fn no_public_code_is_fully_covered() {
     let mut f = facts();
     f.items.iter_mut().for_each(|i| i.visibility = Visibility::Private);
