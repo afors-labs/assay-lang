@@ -208,7 +208,7 @@ fn a_planted_crate_is_drafted_with_what_the_spec_can_say_and_comments_for_the_re
     has("// fn spawn_all: not written (parameter `jobs: Vec<Job>` is taken by value");
     assert_clean(&dir);
     // The root's binding is the root's own functions, not the crate: the draft doesn't cover
-    // code it doesn't name, so `coverage` is under 100% (it read 100% when the root bound all).
+    // code it doesn't name, so `coverage` leaves `Unreachable` uncovered (it read 100% when the root bound all).
     let cov = assay(&dir, &["coverage", "draft.assay", "--format", "json"]);
     assert!(cov.status.success(), "{}", text(&cov));
     let v: serde_json::Value = serde_json::from_slice(&cov.stdout).unwrap();
@@ -217,8 +217,8 @@ fn a_planted_crate_is_drafted_with_what_the_spec_can_say_and_comments_for_the_re
             .clone()
     };
     assert_eq!(status("Unreachable"), "not_covered");
-    let min = assay(&dir, &["coverage", "draft.assay", "--min", "100"]);
-    assert_eq!(min.status.code(), Some(1), "{}", text(&min));
+    let all = assay(&dir, &["coverage", "draft.assay"]);
+    assert!(text(&all).contains("1 not covered"), "{}", text(&all));
 }
 
 #[test]
