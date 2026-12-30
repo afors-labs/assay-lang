@@ -292,6 +292,8 @@ struct Entry<'a> {
     spec: String,
     /// Whether the crate root has it under its own name, so no `bind` entry is needed.
     at_root: bool,
+    /// The path outside code names it by (from the crate root): its own, or a `pub use`'s.
+    via: Vec<String>,
     plan: Planned<'a>,
     /// For a type alias or generic item the spec can't write: only a comment.
     comment_only: Option<String>,
@@ -317,8 +319,11 @@ struct Draft<'a> {
     foreign: BTreeMap<String, String>,
     /// `(trait, type)` of each `impl Trait for Type` in the crate.
     impls: HashSet<(String, String)>,
-    /// Items the crate root re-exports under their own name.
-    root_exports: HashSet<Vec<String>>,
+    /// Each module outside code can name, to the path it names it by: its own if every module
+    /// on the way is `pub`, or the shortest `pub use` of it (`pub use internal as api`).
+    public_mods: HashMap<Vec<String>, Vec<String>>,
+    /// Each item a `pub use` re-exports, to the shortest path it is re-exported at.
+    aliases: HashMap<Vec<String>, Vec<String>>,
     /// Effects per `(module, function name)`.
     effects: HashMap<(String, String), BTreeSet<String>>,
     /// Components of modules, written after the types.
@@ -328,6 +333,8 @@ struct Draft<'a> {
 
 struct Component<'a> {
     module: Vec<String>,
+    /// The path outside code names the module by.
+    via: Vec<String>,
     name: String,
     fns: Vec<&'a syn::ItemFn>,
 }
@@ -354,7 +361,8 @@ impl<'a> Draft<'a> {
             declared: HashSet::new(),
             foreign: BTreeMap::new(),
             impls: HashSet::new(),
-            root_exports: HashSet::new(),
+            public_mods: HashMap::new(),
+            aliases: HashMap::new(),
             effects,
             components: Vec::new(),
             names: HashSet::new(),
@@ -382,21 +390,7 @@ impl<'a> Draft<'a> {
                 }
             }
         }
-        // What the root re-exports.
-        let root = &src.modules[0];
-        for item in &root.items {
-            if let syn::Item::Use(u) = item {
-                if is_pub(&u.vis) {
-                    let uses = self.uses_of(&root.path, &[syn::Item::Use(u.clone())]);
-                    for (name, path) in uses {
-                        if path.last() == Some(&name) && self.declared.contains(&path) {
-                            self.root_exports.insert(path);
-                        }
-                    }
-                    self.glob_exports(&u.tree, &mut Vec::new());
-                }
-            }
-        }
+        self.find_public_paths();
         // Public items, in module and source order.
         for m in &src.modules {
             for item in &m.items {
@@ -408,7 +402,9 @@ impl<'a> Draft<'a> {
         let mut order: Vec<usize> = (0..self.entries.len()).collect();
         order.sort_by_key(|&i| (self.entries[i].module.len(), i));
         for i in order {
+            let via = self.public_path(&self.entries[i].module, &self.entries[i].name).unwrap_or_default();
             let e = &mut self.entries[i];
+            e.via = via;
             let mut spec = e.name.clone();
             if taken.contains(&spec) || is_keyword(&spec) || BUILTINS.contains(&spec.as_str()) {
                 let prefix: String = e.module.iter().map(|s| pascal(s)).collect();
@@ -418,12 +414,7 @@ impl<'a> Draft<'a> {
                 spec.push('_');
             }
             taken.insert(spec.clone());
-            e.at_root = e.module.is_empty()
-                || self.root_exports.contains(&{
-                    let mut p = e.module.clone();
-                    p.push(e.name.clone());
-                    p
-                });
+            e.at_root = e.module.is_empty() || e.via.len() == 1 && e.via[0] == e.name;
             e.at_root &= spec == e.name;
             e.spec = spec;
         }
@@ -433,16 +424,14 @@ impl<'a> Draft<'a> {
             p.push(e.name.clone());
             self.by_path.insert(p, i);
         }
-        // Components: public modules with public functions.
+        // Components: modules outside code can name, with public functions.
         for m in &src.modules {
-            if !m.public {
-                continue;
-            }
+            let Some(via) = self.public_mods.get(&m.path).cloned() else { continue };
             let fns: Vec<&syn::ItemFn> = m
                 .items
                 .iter()
                 .filter_map(|i| match i {
-                    syn::Item::Fn(f) if is_pub(&f.vis) && !hidden(&f.attrs) => Some(f),
+                    syn::Item::Fn(f) if is_pub(&f.vis) && !hidden(&f.attrs) && self.fn_is_public(&m.path, f) => Some(f),
                     _ => None,
                 })
                 .collect();
@@ -461,32 +450,117 @@ impl<'a> Draft<'a> {
                 name.push_str("Module");
             }
             self.names.insert(name.clone());
-            self.components.push(Component { module: m.path.clone(), name, fns });
+            self.components.push(Component { module: m.path.clone(), via, name, fns });
         }
     }
 
-    /// `pub use a::b::*;` of a module of the crate: everything public in it is at the root.
-    fn glob_exports(&mut self, tree: &syn::UseTree, prefix: &mut Vec<String>) {
+    /// What a function's visibility is, by the facts (effective, through `pub use`s) when there
+    /// are any; the facts not knowing it leaves it as declared.
+    fn fn_is_public(&self, module: &[String], f: &syn::ItemFn) -> bool {
+        let (m, n) = (module.join("::"), f.sig.ident.plain());
+        self.facts.is_none_or(|facts| {
+            facts
+                .functions
+                .iter()
+                .find(|x| x.module == m && x.name == n)
+                .is_none_or(|x| x.visibility == assay_facts::Visibility::Public)
+        })
+    }
+
+    /// The path outside code can name an item by: the root's, if a `pub use` puts it there, else
+    /// its module's (own, or re-exported), else the shortest `pub use` of it.
+    fn public_path(&self, module: &[String], name: &str) -> Option<Vec<String>> {
+        let mut decl = module.to_vec();
+        decl.push(name.to_string());
+        if let Some(a) = self.aliases.get(&decl).filter(|a| a.len() == 1) {
+            return Some(a.clone());
+        }
+        if let Some(base) = self.public_mods.get(module) {
+            let mut p = base.clone();
+            p.push(name.to_string());
+            return Some(p);
+        }
+        self.aliases.get(&decl).cloned()
+    }
+
+    /// Which modules and items outside code can name, and by which path, from the `pub use`s of
+    /// modules that can be named themselves: a name (`pub use a::B`, renamed or not), a module
+    /// (`pub use a as b`) or a glob (`pub use self::a::*`), until nothing more is found.
+    fn find_public_paths(&mut self) {
+        let src = self.src;
+        let mut mods: HashMap<Vec<String>, Vec<String>> = HashMap::new();
+        for m in &src.modules {
+            if m.public {
+                mods.insert(m.path.clone(), m.path.clone());
+            }
+        }
+        let mut aliases: HashMap<Vec<String>, Vec<String>> = HashMap::new();
+        // The shorter path wins, then the smaller: the same draft every run.
+        let put = |map: &mut HashMap<Vec<String>, Vec<String>>, k: Vec<String>, v: Vec<String>| {
+            if map.get(&k).is_none_or(|old| (v.len(), &v) < (old.len(), old)) {
+                map.insert(k, v);
+                true
+            } else {
+                false
+            }
+        };
+        loop {
+            let mut changed = false;
+            for m in &src.modules {
+                let Some(base) = mods.get(&m.path).cloned() else { continue };
+                for item in &m.items {
+                    let syn::Item::Use(u) = item else { continue };
+                    if !is_pub(&u.vis) {
+                        continue;
+                    }
+                    for (name, path) in self.uses_of(&m.path, std::slice::from_ref(item)) {
+                        let mut via = base.clone();
+                        via.push(name);
+                        if self.declared.contains(&path) {
+                            changed |= put(&mut aliases, path, via);
+                        } else if src.modules.iter().any(|x| x.path == path) {
+                            changed |= put(&mut mods, path, via);
+                        }
+                    }
+                    let mut globs = Vec::new();
+                    self.glob_targets(&u.tree, &mut Vec::new(), &m.path, &mut globs);
+                    for g in globs {
+                        for d in self.declared.iter().filter(|d| d[..d.len() - 1] == g[..]) {
+                            let mut via = base.clone();
+                            via.push(d[d.len() - 1].clone());
+                            changed |= put(&mut aliases, d.clone(), via);
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.public_mods = mods;
+        self.aliases = aliases;
+    }
+
+    /// The modules of the crate that the globs in a `use` tree (`pub use a::b::*;`) name.
+    fn glob_targets(
+        &self,
+        tree: &syn::UseTree,
+        prefix: &mut Vec<String>,
+        module: &[String],
+        out: &mut Vec<Vec<String>>,
+    ) {
         match tree {
             syn::UseTree::Path(p) => {
                 prefix.push(p.ident.plain());
-                self.glob_exports(&p.tree, prefix);
+                self.glob_targets(&p.tree, prefix, module, out);
                 prefix.pop();
             }
             syn::UseTree::Group(g) => {
                 for t in &g.items {
-                    self.glob_exports(t, prefix);
+                    self.glob_targets(t, prefix, module, out);
                 }
             }
-            syn::UseTree::Glob(_) => {
-                let mut path: Vec<String> = prefix.clone();
-                if path.first().map(String::as_str) == Some("crate") || path.first() == Some(&self.krate) {
-                    path.remove(0);
-                }
-                let known: Vec<Vec<String>> =
-                    self.declared.iter().filter(|d| d[..d.len() - 1] == path[..]).cloned().collect();
-                self.root_exports.extend(known);
-            }
+            syn::UseTree::Glob(_) => out.push(self.absolute(prefix, module)),
             _ => {}
         }
     }
@@ -497,20 +571,20 @@ impl<'a> Draft<'a> {
             name: name.to_string(),
             spec: String::new(),
             at_root: false,
+            via: Vec::new(),
             plan,
             comment_only: (!name.is_ascii()).then(|| "its name isn't ASCII".to_string()),
         };
         let mut path = m.path.clone();
+        // Reachable: outside code can name it (a path to it was found), and the facts, which know
+        // the effective visibility, don't say it is private.
         let reachable = |this: &Self, name: &str, public: bool| {
-            let mut p = m.path.clone();
-            p.push(name.to_string());
-            // The facts say what rustc's index knows: an item they give as not public isn't.
             let facts_say_private = this.facts.is_some_and(|f| {
                 f.items.iter().any(|i| {
                     i.name == name && i.module == m.path.join("::") && i.visibility != assay_facts::Visibility::Public
                 })
             });
-            public && !facts_say_private && (m.public || this.root_exports.contains(&p))
+            public && !facts_say_private && this.public_path(&m.path, name).is_some()
         };
         match item {
             syn::Item::Struct(s) if is_pub(&s.vis) && !hidden(&s.attrs) => {
@@ -899,8 +973,7 @@ impl<'a> Draft<'a> {
 
     fn bind_path(&self, e: &Entry) -> String {
         let mut p = vec!["crate".to_string()];
-        p.extend(e.module.iter().cloned());
-        p.push(e.name.clone());
+        p.extend(e.via.iter().cloned());
         p.join("::")
     }
 
@@ -1141,9 +1214,9 @@ impl<'a> Draft<'a> {
     }
 
     fn write_component(&mut self, ci: usize, binds: &mut Vec<String>) -> String {
-        let (module, name, fns) = {
+        let (module, name, fns, via) = {
             let c = &self.components[ci];
-            (c.module.clone(), c.name.clone(), c.fns.clone())
+            (c.module.clone(), c.name.clone(), c.fns.clone(), c.via.clone())
         };
         let src = self.src;
         let items = src.modules.iter().find(|m| m.path == module).map(|m| &m.items[..]).unwrap_or(&[]);
@@ -1164,7 +1237,7 @@ impl<'a> Draft<'a> {
             }
         }
         let mut path = vec!["crate".to_string()];
-        path.extend(module.iter().cloned());
+        path.extend(via.iter().cloned());
         binds.push(format!("{name} = module(\"{}\")", quoted(&path.join("::"))));
         let mut out = format!("component {name} {{\n");
         for l in lines {

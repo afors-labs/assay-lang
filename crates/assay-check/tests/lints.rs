@@ -181,3 +181,15 @@ fn formula_entries_can_name_the_operations_inputs() {
     );
     assert!(codes(&spec("one: area(Box(1.0, 1.0)) == 1.0 where b.w >= 0.5 tol abs(0.1)")).contains(&"N001"));
 }
+
+/// `@unimplemented` is read by its own function, not the vocabulary's list: every level the
+/// vocabulary lists must be one it reads, or N010 would reject a value the editor completes.
+#[test]
+fn every_unimplemented_level_the_vocabulary_lists_is_accepted() {
+    let attr = assay_check::vocab::vocab().attribute.iter().find(|a| a.name == "unimplemented").unwrap();
+    assert!(!attr.values.is_empty());
+    for v in &attr.values {
+        let got = lints(&format!("\n@unimplemented({v})\ncomponent X {{}}\n"));
+        assert!(!got.iter().any(|d| d.0 == "N010"), "{v}: {got:?}");
+    }
+}

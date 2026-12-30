@@ -59,14 +59,7 @@ pub fn coverage(args: &[String]) -> ExitCode {
     let (done, total, pct) = c.public_percent();
     let short = min.is_some_and(|m| pct < m);
     if json {
-        // The gate's numbers ride along, so CI that reads the JSON needn't parse the text.
-        let mut v = serde_json::to_value(&c).unwrap_or_default();
-        if let Some(o) = v.as_object_mut() {
-            o.insert("public".into(), serde_json::json!({ "covered": done, "total": total, "percent": pct }));
-            if let Some(m) = min {
-                o.insert("min".into(), serde_json::json!({ "percent": m, "met": !short }));
-            }
-        }
+        let v = json_of(&c, &facts.notes, min);
         println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
     } else {
         print!("{}", report(&c, &dir, all));
@@ -99,6 +92,23 @@ pub fn coverage(args: &[String]) -> ExitCode {
 }
 
 /// What every module's spec covers of the code.
+/// The JSON document: the parts, the gate's numbers (so CI that reads the JSON needn't parse
+/// the text) and, when a lookup in the index missed, what it missed (`notes`, as on stderr).
+fn json_of(c: &Coverage, notes: &[String], min: Option<f64>) -> serde_json::Value {
+    let (done, total, pct) = c.public_percent();
+    let mut v = serde_json::to_value(c).unwrap_or_default();
+    if let Some(o) = v.as_object_mut() {
+        o.insert("public".into(), serde_json::json!({ "covered": done, "total": total, "percent": pct }));
+        if !notes.is_empty() {
+            o.insert("notes".into(), serde_json::json!(notes));
+        }
+        if let Some(m) = min {
+            o.insert("min".into(), serde_json::json!({ "percent": m, "met": pct >= m }));
+        }
+    }
+    v
+}
+
 pub fn of(modules: &[Lowered], facts: &assay_facts::Facts) -> Coverage {
     let specs: Vec<&assay_facts::rules::Spec> = modules.iter().map(|l| &l.rules).collect();
     assay_facts::coverage::coverage(&specs, facts)
@@ -255,4 +265,17 @@ fn does(effects: &[String]) -> String {
 fn table(rows: &[(String, String)]) -> String {
     let w = rows.iter().map(|(a, _)| a.len()).max().unwrap_or(0);
     rows.iter().map(|(a, b)| format!("  {a:w$}  {b}\n")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lookup_miss_is_in_the_json_and_only_then() {
+        let c = Coverage::default();
+        let notes = vec!["module `made` isn't in the index (counted as private)".to_string()];
+        assert_eq!(json_of(&c, &notes, None)["notes"], serde_json::json!(notes));
+        assert!(json_of(&c, &[], None).get("notes").is_none());
+    }
 }

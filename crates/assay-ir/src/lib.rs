@@ -1071,9 +1071,29 @@ mod tests {
     /// The vocabulary's list and what the lowering accepts are the same set.
     #[test]
     fn the_attribute_values_listed_are_the_values_parsed() {
-        let sharing = [Sharing::Shared, Sharing::Exclusive, Sharing::Immutable].map(Sharing::as_str);
-        let delivery = [Delivery::AtMostOnce, Delivery::AtLeastOnce, Delivery::ExactlyOnce].map(Delivery::as_str);
-        let ordering = [Ordering::Unordered, Ordering::Total, Ordering::PerKey].map(Ordering::as_str);
+        // The `match`es have no wildcard, so a variant added to an enum stops this compiling
+        // until it is listed here (and so, by the assertions below, in the vocabulary).
+        let sharing = [Sharing::Shared, Sharing::Exclusive, Sharing::Immutable];
+        let delivery = [Delivery::AtMostOnce, Delivery::AtLeastOnce, Delivery::ExactlyOnce];
+        let ordering = [Ordering::Unordered, Ordering::Total, Ordering::PerKey];
+        for s in sharing {
+            match s {
+                Sharing::Shared | Sharing::Exclusive | Sharing::Immutable => {}
+            }
+        }
+        for d in delivery {
+            match d {
+                Delivery::AtMostOnce | Delivery::AtLeastOnce | Delivery::ExactlyOnce => {}
+            }
+        }
+        for o in ordering {
+            match o {
+                Ordering::Unordered | Ordering::Total | Ordering::PerKey => {}
+            }
+        }
+        let sharing = sharing.map(Sharing::as_str);
+        let delivery = delivery.map(Delivery::as_str);
+        let ordering = ordering.map(Ordering::as_str);
         assert_eq!(listed("concurrency"), sharing);
         assert_eq!(listed("delivery"), delivery);
         assert_eq!(listed("ordering"), ordering);

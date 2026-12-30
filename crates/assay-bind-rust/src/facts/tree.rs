@@ -11,7 +11,6 @@
 //!    for a glob), up to the item's own declared visibility.
 //! 4. A crate with no library, and anything in `main.rs` or `src/bin/`, has no public items:
 //!    `pub` there reads as `pub(crate)`.
-//!
 //! 5. A module that only `main.rs` declares (`mod cli;`) belongs to the binary, so rule 4 holds
 //!    for it too.
 //! 6. A module the index can't find (a failed lookup) is private, and said so in `Facts::notes`.
@@ -32,22 +31,19 @@ pub struct Tree {
     mods: HashMap<String, Visibility>,
     exports: Vec<Export>,
     /// What each method of an `impl` or trait belongs to, by the method's id.
-    links: HashMap<String, Link>,
+    links: HashMap<(String, bool), Link>,
     /// The modules `src/main.rs` declares, and those the library files declare.
     bin_mods: HashSet<String>,
+    /// The binaries' root files beyond `src/main.rs` and `src/bin/` (`[[bin]] path = …`).
+    bin_roots: HashSet<String>,
     lib_mods: HashSet<String>,
     /// What the lookups in the index could not find.
     notes: Vec<String>,
 }
 
 /// A binary's own source: nothing in it is public API.
-pub fn is_bin(path: &str) -> bool {
-    path == "src/main.rs" || path.starts_with("src/bin/")
-}
-
-/// Whether `path` is `under` or inside it.
-fn within_module(path: &str, under: &str) -> bool {
-    path == under || path.strip_prefix(under).is_some_and(|r| r.starts_with("::"))
+pub fn is_bin(path: &str, roots: &HashSet<String>) -> bool {
+    path == "src/main.rs" || path.starts_with("src/bin/") || roots.contains(path)
 }
 
 struct Export {
@@ -110,6 +106,11 @@ fn lift(map: &mut HashMap<String, Visibility>, k: &str, v: Visibility) -> bool {
 }
 
 impl Tree {
+    /// The binaries' root files that `Cargo.toml` names (`[[bin]] path = …`).
+    pub fn set_bin_roots(&mut self, roots: impl IntoIterator<Item = String>) {
+        self.bin_roots = roots.into_iter().collect();
+    }
+
     /// Read a file's modules and re-exports. `package` is the crate's own, so that a `pub use`
     /// of another crate's module isn't taken for a local one of the same name.
     pub fn document(&mut self, d: &Document, syn: &Syntax, package: &str) {
@@ -121,9 +122,9 @@ impl Tree {
                 .filter(|p| p.package == package)
                 .and_then(|p| module_path(&p))
         };
-        if is_bin(&d.path) {
+        if self.is_bin(&d.path) {
             // A binary's own modules are the binary's: what `main.rs` declares is not API.
-            if d.path == "src/main.rs" {
+            if d.path == "src/main.rs" || self.bin_roots.contains(&d.path) {
                 for &(at, _) in &syn.mods {
                     // A miss (an inactive `cfg`, say) leaves the module unknown; see `resolve`.
                     if let Some(p) = mod_at(at) {
@@ -187,7 +188,7 @@ impl Tree {
             Owner::Inherent(ty) => Link::Inherent(at(ty, false)),
             Owner::TraitImpl { ty, tr } => Link::TraitImpl { ty: at(ty, false), tr: at(tr, false) },
         };
-        self.links.insert(id.to_string(), link);
+        self.links.insert((id.to_string(), self.is_bin(&d.path)), link);
     }
 
     /// The effective visibility of a module.
@@ -202,16 +203,28 @@ impl Tree {
         exported.get(path).map_or(normal, |&e| widen(normal, e))
     }
 
-    /// Whether a module belongs to the binary: `main.rs` declares it, and no library file does.
+    /// Whether a module belongs to the binary: the outermost module on its way that `main.rs`
+    /// declares and no library file does (`cli` for `cli::args`; `shared`, which both declare,
+    /// is the library's).
     fn is_bin_module(&self, module: &str) -> bool {
-        !module.is_empty()
-            && self.bin_mods.iter().any(|b| within_module(module, b))
-            && !self.lib_mods.iter().any(|l| within_module(module, l))
+        let mut end = 0;
+        for part in module.split("::").filter(|p| !p.is_empty()) {
+            end = if end == 0 { part.len() } else { end + 2 + part.len() };
+            let path = &module[..end];
+            if self.bin_mods.contains(path) && !self.lib_mods.contains(path) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn is_bin(&self, file: &str) -> bool {
+        is_bin(file, &self.bin_roots)
     }
 
     /// Whether a part is the binary's: its file is, or its module is.
     fn is_bin_part(&self, file: &str, module: &str) -> bool {
-        is_bin(file) || self.is_bin_module(module)
+        self.is_bin(file) || self.is_bin_module(module)
     }
 
     /// The first module on the way to `module` (itself included) that the index doesn't know.
@@ -231,7 +244,8 @@ impl Tree {
         let mut changed = false;
         match target {
             Target::Module(m) => {
-                let own = self.mods.get(m).copied().unwrap_or(Visibility::Public);
+                // A module whose `mod` wasn't read (a macro made it) is private, as `module()` has it.
+                let own = self.mods.get(m).copied().unwrap_or(Visibility::Private);
                 changed |= lift(&mut st.modules, m, narrow(own, reach));
             }
             Target::Id(id) => {
@@ -261,12 +275,14 @@ impl Tree {
 
     /// Replace each part's declared visibility with its effective one.
     pub fn resolve(&self, facts: &mut Facts, has_lib: bool) {
+        let linked = |f: &assay_facts::Function| self.links.contains_key(&(f.id.clone(), self.is_bin(&f.at.file)));
         let mut st = Reach::default();
-        for i in &facts.items {
+        // Only the library's items can be reached by a `pub use`.
+        for i in facts.items.iter().filter(|i| !self.is_bin(&i.at.file)) {
             st.declared.insert(i.id.clone(), i.visibility);
             st.members.push((i.id.clone(), i.module.clone()));
         }
-        for f in facts.functions.iter().filter(|f| !self.links.contains_key(&f.id)) {
+        for f in facts.functions.iter().filter(|f| !linked(f) && !self.is_bin(&f.at.file)) {
             st.declared.insert(f.id.clone(), f.visibility);
             st.members.push((f.id.clone(), f.module.clone()));
         }
@@ -290,7 +306,8 @@ impl Tree {
                 v
             }
         };
-        let mut done: HashMap<String, Visibility> = HashMap::new();
+        // By symbol and by side: a library type and a binary's can share one symbol (`Config#`).
+        let mut done: HashMap<(String, bool), Visibility> = HashMap::new();
         let mut effective = |id: &str, file: &str, module: &str, own: Visibility| {
             let v = if self.is_bin_part(file, module) {
                 capped(file, module, own)
@@ -301,19 +318,22 @@ impl Tree {
                 let base = narrow(own, self.module(module, &modules));
                 capped(file, module, via.get(id).map_or(base, |&w| widen(base, w)))
             };
-            done.insert(id.to_string(), v);
+            done.insert((id.to_string(), self.is_bin(file)), v);
             v
         };
         for i in &mut facts.items {
             i.visibility = effective(&i.id, &i.at.file, &i.module, i.visibility);
         }
-        for f in facts.functions.iter_mut().filter(|f| !self.links.contains_key(&f.id)) {
+        for f in facts.functions.iter_mut().filter(|f| !linked(f)) {
             f.visibility = effective(&f.id, &f.at.file, &f.module, f.visibility);
         }
         // Methods follow their type and trait.
-        let of = |id: &Option<String>| id.as_ref().and_then(|i| done.get(i)).copied().unwrap_or(Visibility::Private);
         for f in facts.functions.iter_mut() {
-            let Some(link) = self.links.get(&f.id) else { continue };
+            let side = self.is_bin(&f.at.file);
+            let Some(link) = self.links.get(&(f.id.clone(), side)) else { continue };
+            // A method follows the type on its own side (library or binary).
+            let get = |id: &String| done.get(&(id.clone(), side)).copied();
+            let of = |id: &Option<String>| id.as_ref().and_then(get).unwrap_or(Visibility::Private);
             let bin = self.is_bin_part(&f.at.file, &f.module);
             let own_module = || {
                 if bin {
@@ -323,9 +343,9 @@ impl Tree {
                 }
             };
             let v = match link {
-                Link::Inherent(Some(ty)) if done.contains_key(ty) => narrow(f.visibility, done[ty]),
+                Link::Inherent(Some(ty)) if get(ty).is_some() => narrow(f.visibility, get(ty).unwrap_or_default()),
                 Link::Inherent(_) => own_module(),
-                Link::Trait(tr) => done.get(tr).copied().unwrap_or(Visibility::Private),
+                Link::Trait(tr) => get(tr).unwrap_or(Visibility::Private),
                 // A trait of another crate (or one that can't be read) adds no API of its own.
                 Link::TraitImpl { ty, tr } => narrow(of(tr), of(ty)),
             };
@@ -393,8 +413,10 @@ mod tests {
     fn what_only_main_declares_is_the_binarys_unless_the_library_declares_it_too() {
         let mut t = Tree::default();
         t.bin_mods.extend(["cli".to_string(), "shared".to_string()]);
-        t.lib_mods.insert("shared".to_string());
+        // As the library files record it: `cli.rs` declares `mod args;`, `main.rs` returned early.
+        t.lib_mods.extend(["shared".to_string(), "cli::args".to_string()]);
         t.mods.insert("shared".into(), Visibility::Public);
+        t.mods.insert("cli::args".into(), Visibility::Public);
         let mut facts = Facts {
             items: vec![
                 item("A", "cli", "src/cli.rs"),
@@ -407,5 +429,18 @@ mod tests {
         let v: Vec<_> = facts.items.iter().map(|i| i.visibility).collect();
         assert_eq!(v, [Visibility::Crate, Visibility::Crate, Visibility::Public]);
         assert!(facts.notes.is_empty(), "{:?}", facts.notes);
+    }
+
+    #[test]
+    fn a_re_export_of_a_module_the_index_missed_does_not_make_it_public() {
+        let mut t = Tree::default();
+        t.exports.push(Export {
+            vis: Visibility::Public,
+            module: String::new(),
+            target: Target::Module("made".into()),
+        });
+        let mut facts = Facts { items: vec![item("A", "made", "src/lib.rs")], ..Facts::default() };
+        t.resolve(&mut facts, true);
+        assert_eq!(facts.items[0].visibility, Visibility::Private);
     }
 }

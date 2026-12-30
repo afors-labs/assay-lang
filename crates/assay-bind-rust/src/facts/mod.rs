@@ -23,7 +23,7 @@ pub mod scip;
 pub mod syntax;
 mod tree;
 
-use assay_facts::{CodeItem, CodeKind, Facts, Function, Loc, Ref, Scope, Use};
+use assay_facts::{CodeItem, CodeKind, Facts, Function, Loc, Ref, Scope, Use, Visibility};
 use std::path::Path;
 use syntax::Pos;
 
@@ -34,6 +34,8 @@ pub fn extract(dir: &Path, package: &str) -> Result<Facts, String> {
     let package = package.replace('-', "_");
     let mut facts = Facts { language: "rust".into(), package: package.clone(), ..Facts::default() };
     let mut tree = tree::Tree::default();
+    let targets = targets(dir);
+    tree.set_bin_roots(targets.bins);
     for d in &docs {
         if !in_scope(&d.path) {
             continue;
@@ -42,14 +44,32 @@ pub fn extract(dir: &Path, package: &str) -> Result<Facts, String> {
         let syn = syntax::read(&text).map_err(|e| format!("{}: {e}", d.path))?;
         document(d, &syn, &package, &mut facts, &mut tree);
     }
-    tree.resolve(&mut facts, has_lib(dir));
+    tree.resolve(&mut facts, targets.has_lib);
     Ok(facts)
 }
 
-/// Whether the crate has a library, so that it has public items at all.
-fn has_lib(dir: &Path) -> bool {
-    dir.join("src/lib.rs").is_file()
-        || std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|t| t.lines().any(|l| l.trim() == "[lib]"))
+/// What `Cargo.toml` says about the crate's targets.
+struct Targets {
+    /// Whether the crate has a library, so that it has public items at all.
+    has_lib: bool,
+    /// The root files of binaries with a `path` of their own (`[[bin]] path = "tools/x.rs"`).
+    bins: Vec<String>,
+}
+
+fn targets(dir: &Path) -> Targets {
+    let manifest: Option<toml::Table> =
+        std::fs::read_to_string(dir.join("Cargo.toml")).ok().and_then(|t| t.parse().ok());
+    let has_lib = dir.join("src/lib.rs").is_file() || manifest.as_ref().is_some_and(|m| m.contains_key("lib"));
+    let bins = manifest
+        .as_ref()
+        .and_then(|m| m.get("bin"))
+        .and_then(|b| b.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b.get("path")?.as_str())
+        .map(|p| p.trim_start_matches("./").to_string())
+        .collect();
+    Targets { has_lib, bins }
 }
 
 /// The crate's own source, not its tests, benches or examples, nor path dependencies.
@@ -82,6 +102,7 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
     let in_test = |p: Pos| syn.tests.iter().any(|&r| within(p, r));
     tree.document(d, syn, package);
     // Functions, and the ranges they cover.
+    let first_item = facts.items.len();
     let mut fns: Vec<Reading> = Vec::new();
     for o in d.occurrences.iter().filter(|o| o.definition) {
         let Some(sym) = scip::parse_symbol(&o.symbol) else { continue };
@@ -209,6 +230,22 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
             uses: uses.iter().enumerate().filter(|(_, p)| inside(**p)).map(|(k, _)| k).collect(),
         };
         f.scopes.push(scope);
+    }
+    // rust-analyzer names what a function body declares by its module (`demo/helper().`), as if
+    // the body weren't there. Nothing outside the body can name it, so it is never public.
+    let bodies: Vec<(Pos, Pos)> = fns.iter().map(|r| r.range).collect();
+    let pos = |l: &Loc| (l.line - 1, l.col - 1);
+    for r in &mut fns {
+        // Inside another function's range, not just inside its own.
+        if bodies.iter().any(|&(s, e)| s < r.range.0 && r.range.1 <= e) {
+            r.f.visibility = Visibility::Private;
+        }
+    }
+    for i in &mut facts.items[first_item..] {
+        let p = pos(&i.at);
+        if bodies.iter().any(|&(s, e)| s <= p && p < e) {
+            i.visibility = Visibility::Private;
+        }
     }
     facts.functions.extend(fns.into_iter().map(|r| r.f));
 }

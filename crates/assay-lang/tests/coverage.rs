@@ -367,26 +367,35 @@ fn a_library_and_binary_keep_the_binarys_modules_out_of_the_api() {
         "libbin",
         "",
         &[
-            ("src/lib.rs", "pub fn api() {}\npub struct Config;\n"),
-            ("src/main.rs", "mod cli;\npub struct Config;\nfn main() {\n    cli::run();\n}\n"),
-            ("src/cli.rs", "pub fn run() {}\npub struct Args;\n"),
+            ("src/lib.rs", "pub fn api() {}\npub struct Config;\nimpl Config {\n    pub fn new() {}\n}\n"),
+            ("src/main.rs", "mod cli;\npub struct Config;\nimpl Config {\n    pub fn new() {}\n}\nfn main() {\n    cli::run();\n}\n"),
+            ("src/cli.rs", "mod args;\npub fn run() {}\npub struct Args;\n"),
+            ("src/cli/args.rs", "pub fn parse() {}\n"),
         ],
     );
+    // The binary's nested module is still the binary's: no false "not in the index" note.
+    let o = assay(&dir, &["coverage", "demo.assay"]);
+    assert!(!text(&o).contains("note:"), "{}", text(&o));
     let v = parts(&dir);
     let vis = |n: &str| -> Vec<&str> { v.iter().filter(|(k, _)| k == n).map(|(_, v)| v.as_str()).collect() };
     assert_eq!(vis("api"), ["public"]);
     assert_eq!(vis("run"), ["crate"]);
     assert_eq!(vis("Args"), ["crate"]);
+    assert_eq!(vis("parse"), ["crate"]);
     // The library's `Config` is public; the binary's is not.
     let mut c = vis("Config");
     c.sort_unstable();
     assert_eq!(c, ["crate", "public"], "{v:?}");
+    // And so are their methods: each follows the `Config` on its own side.
+    let mut n = vis("Config::new");
+    n.sort_unstable();
+    assert_eq!(n, ["crate", "public"], "{v:?}");
 }
 
 /// A re-export of another crate's module isn't a local module of the same name.
 #[test]
 fn a_re_export_of_another_crates_module_does_not_widen_a_local_one() {
-    let lib = "mod error {\n    pub fn f() {}\n}\npub use std::fmt::*;\npub use std::io as error2;\n";
+    let lib = "mod error {\n    pub fn f() {}\n}\npub use std::fmt::*;\npub use std::error as e2;\n";
     let dir = plant_crate("foreign", "", &[("src/lib.rs", lib)]);
     assert_eq!(visibilities(&dir)["f"], "crate");
     let lib = "mod error {\n    pub fn f() {}\n}\npub use std::error::*;\n";
@@ -410,6 +419,12 @@ mod m {
     mod n {
         pub fn in_n() {}
     }
+    pub use crate::far::deeper as r;
+}
+mod far {
+    pub mod deeper {
+        pub fn in_deeper() {}
+    }
 }
 pub use m::*;
 ";
@@ -418,6 +433,8 @@ pub use m::*;
     assert_eq!(v["in_sub"], "public");
     assert_eq!(v["in_p"], "public");
     assert_eq!(v["in_n"], "public");
+    // `deeper` isn't a child of `m`: only `pub use crate::far::deeper as r` reaches it.
+    assert_eq!(v["in_deeper"], "public");
 }
 
 /// A method belongs to the type its `impl` names, by symbol, not by a bare name.
@@ -443,4 +460,68 @@ impl v2::Client {
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     let send = v["parts"].as_array().unwrap().iter().find(|p| p["name"] == "v2::Client::send").unwrap();
     assert_eq!(send["status"], "not_covered", "{send}");
+}
+
+/// Items declared inside a function body can't be named from anywhere else, so they are never
+/// public, whatever rust-analyzer calls them.
+#[test]
+fn items_inside_a_function_body_are_never_public() {
+    let lib = "\
+pub fn outer() {
+    mod inner {
+        pub fn g() {}
+    }
+    pub fn helper() {}
+    struct S;
+    impl S {
+        pub fn m(&self) {}
+    }
+    inner::g();
+    helper();
+    S.m();
+}
+";
+    let dir = plant_crate("bodies", "", &[("src/lib.rs", lib)]);
+    let v = parts(&dir);
+    // The nested `pub fn` is not merely capped, it is private.
+    assert!(v.contains(&("helper".into(), "private".into())), "{v:?}");
+    for (n, vis) in &v {
+        if n != "outer" {
+            assert_ne!(vis, "public", "{n} in {v:?}");
+        }
+    }
+}
+
+/// With nothing missed, the JSON has no `notes` (the miss itself, which rust-analyzer can't be
+/// made to produce from a planted crate, is covered by `coverage.rs`'s unit test).
+#[test]
+fn the_json_has_no_notes_when_no_lookup_missed() {
+    let dir = plant("nomiss", "");
+    let o = assay(&dir, &["coverage", "demo.assay", "--format", "json"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(v.get("notes").is_none() && !text(&o).contains("note:"), "{}", text(&o));
+}
+
+/// A binary at a path of its own (`[[bin]] path = …`) is as much the binary's as `src/main.rs`.
+#[test]
+fn a_binary_at_its_own_path_has_no_public_items() {
+    let dir = plant_crate(
+        "binpath",
+        "",
+        &[
+            ("src/lib.rs", "pub fn api() {}\n"),
+            ("tools/x.rs", "mod helpers;\npub fn go() {}\nfn main() {}\n"),
+            ("tools/helpers.rs", "pub fn help() {}\n"),
+        ],
+    );
+    std::fs::write(
+        dir.join("code/Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"x\"\npath = \"tools/x.rs\"\n",
+    )
+    .unwrap();
+    let v = parts(&dir);
+    let vis = |n: &str| -> Vec<&str> { v.iter().filter(|(k, _)| k == n).map(|(_, v)| v.as_str()).collect() };
+    assert_eq!(vis("api"), ["public"], "{v:?}");
+    assert_eq!(vis("go"), ["crate"], "{v:?}");
+    assert_eq!(vis("help"), ["crate"], "{v:?}");
 }
