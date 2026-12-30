@@ -1076,6 +1076,13 @@ anything outside the rows of this section, is reported, not called formatting. A
 ("formatting or comments only") only when its tokens, without spaces, comments and blank lines,
 are the same on both sides.
 
+A rename of a surface, store, frame or machine is a removal plus an addition (breaking plus
+additive): only items are re-linked by `bind`. A weakening or breaking surface, store, frame or
+machine entry is flagged (D001) when the code it governs changed, as items are: a machine also
+governs the store its `for` target names, and a store its tables. A change in the tokens of one
+of these entries that its value leaves out (an attribute the table doesn't compare, a `@public`
+reordered) is `unclassified`, never neutral.
+
 A rename the binding doesn't link (no `bind` entry on both sides naming the same code) is a
 removal plus an addition. When an entry has several changes its class is the **worst** of them,
 whatever the order: any weakening part makes the entry weakening and any breaking part makes it
@@ -1105,10 +1112,20 @@ reads the response, so the direction of a range matters:
 | a response range wider, or wider at one end; a response that may now be absent | weakening |
 | the response's type (or a `Result`'s error type) changed | breaking |
 | a name added to / removed from `@public(…)` | additive / breaking |
-| a route's promises, a `@where` on a field, other attributes, or a range with bounds that aren't plain numbers | unclassified |
+| a route's `@requires` with conditions added / dropped (conditions joined by `&&`) | strengthening / weakening |
+| a route's promises, a `@where` on a field, other attributes (and a `@requires` that isn't plainly looser or tighter), or a range with bounds that aren't plain numbers | unclassified |
+| a record or enum a route names changed (its effect on callers isn't compared) | unclassified |
+| the code the surface is bound to changed in `BASE..HEAD` (with `--code`; the surface extracted from the code isn't compared yet) | unclassified, naming the code |
+| a whole surface added / removed | additive / breaking |
+
+Fields reordered is breaking because calls may be positional; for named calls it is noise, kept
+conservative. The brief's "method" is read as `async` or fallible, since the language has no HTTP
+method.
 
 **A `machine`:** a state or transition added is additive; a state or transition removed is
-breaking. A machine has no guards in the language yet, so there is no row for a guard that is
+breaking. A new row starts in a state with no incoming transition, or in any state when every
+state has one (§5.2): a state that can no longer start a row is breaking, one that now can is
+additive. A whole machine added / removed is additive / breaking. A machine has no guards in the language yet, so there is no row for a guard that is
 loosened or tightened: it will land with the syntax. A changed `for` target is `unclassified`.
 
 **A store or frame** (a store's tables are compared as frames):
@@ -1117,8 +1134,10 @@ loosened or tightened: it will land with the syntax. A changed `for` target is `
 |---|---|
 | a table added to a store; a column added | additive |
 | a table removed; a column removed; a column's type, range or unit changed; a `@grain` added, removed or changed | breaking |
-| `@key` or `@unique` added | strengthening |
-| `@key` or `@unique` removed | weakening |
+| the key moved (the `@key` column, or `id` when none is marked); a whole store or frame removed | breaking |
+| `@unique` added / removed | strengthening / weakening |
+| an explicit `@key` written or dropped on the column that is the key anyway | neutral |
+| a whole store or frame added | additive |
 | other attributes changed; `..` (open) added or removed; the store's kind changed | unclassified |
 
 **`bind`:** a re-link that maps an old name to a new one, with the same kind and code path on
