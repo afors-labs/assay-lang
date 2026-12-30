@@ -892,6 +892,10 @@ can't be turned off.
 | `C005` | the code has more than the spec declares (an enum's other variants): a coverage note |
 | `V001` | the code breaks a `rules` or `effects` entry (`assay rules`, `assay test`): one finding per site; a site an `except` accepts is suppressed |
 | `V002` / `V003` | a check that fails when run / a check that every case rejected, so it tested nothing (`assay test`) |
+| `D001` | a weakened or breaking entry whose governed code changed in the same diff (`assay diff`): an error |
+| `D002` | an entry weakened (`assay diff`): a warning |
+| `D003` | a breaking change to an entry (`assay diff`): a warning |
+| `D004` | a change `assay diff` can't classify yet: a note |
 | `K001` | code the spec doesn't cover (`assay coverage`): a warning for a `pub` item, a note for the rest |
 
 ### 15.1 Lints
@@ -1025,6 +1029,80 @@ lints), both read-only.
 | breaking | a changed signature, a removed variant, a changed `@grain`, a breaking change to a `surface` |
 
 A weakening in the same change as the implementation it governs is flagged.
+
+`assay diff BASE [HEAD] [PATH…] [--format text|json|sarif] [--fail-on weakening|breaking]
+[--code|--no-code]` runs it. `BASE` and `HEAD` are git revs (`HEAD` defaults to the working
+tree); each spec file is read with `git show REV:PATH`, nothing is checked out, and both sides are
+lowered to the IR and compared by entry name, never as text. Paths limit which spec files are read
+(a path that is also a rev name goes after `--`). It prints one line per changed entry with its
+class and why; paths are relative to the repository root. JSON and SARIF use the shared finding
+shape (§15.2): `changes` in the JSON lists every change, the findings only those that need a
+reader (`D001`–`D004`).
+
+Slice 1 classifies:
+
+| Change | Class |
+|---|---|
+| a check, `rules` entry or `effects` line added | strengthening |
+| one removed | weakening |
+| an interface, component, external, record or enum added | additive |
+| one removed | breaking |
+| a `tol` narrower / wider (parts are compared by mode, since they are a disjunction; plain numbers; `exact` is the tightest); a mode removed / added; `tol` removed / added (none compares exactly) | strengthening / weakening |
+| a range on a **record field** narrower / wider | strengthening / weakening |
+| a range on a **law binder** (`forall x in 0..100`, `n: u32 @range(…)`) narrower / wider: a narrower one draws fewer cases, so the law is promised over less | weakening / strengthening |
+| a range that moved both ways (narrower at one end, wider at the other) | weakening |
+| a provider a `laws` binder checks dropped / added back (an `except` added / removed, or the provider gone) | weakening / strengthening |
+| a `rules` entry's `except` added / removed | weakening / strengthening |
+| an `effects` line: `none` → something, or more allowed / the reverse | weakening / strengthening |
+| an operation's signature (parameters, result, `async`, fallible) changed, or an operation removed | breaking |
+| an operation added | additive |
+| a record field removed, changed in type, or added required | breaking |
+| an optional (`Option`) record field added | additive |
+| an enum variant removed or changed / added | breaking / additive |
+| a rename of an item whose `bind` entry has the same kind and code path on both sides, with an otherwise equal definition | neutral |
+| a file that changed with no entry changing (formatting, comments), a `because` or doc reworded | neutral |
+| a store, machine, frame (so its `@grain`) or `bind` entry added, removed or changed; a file that changed in a way outside every row here | unclassified |
+| anything else, including every change to a `surface`, a check's body or `given` | unclassified |
+
+`unclassified` is never guessed, and it is **never neutral**: a change to a store, a machine, a
+frame's `@grain` or a `bind` entry is reported, not called formatting. A file is neutral
+("formatting or comments only") only when its tokens, without spaces, comments and blank lines,
+are the same on both sides.
+
+A rename the binding doesn't link (no `bind` entry on both sides naming the same code) is a
+removal plus an addition. When an entry has several changes its class is the **worst** of them,
+whatever the order: any weakening part makes the entry weakening and any breaking part makes it
+breaking (a range narrowed at one end and widened at the other, a `tol` tighter in one mode and
+wider in another, an `effects` line that allows and forbids, an `except` added and removed, a
+provider dropped and another added). A rename re-links only the item's own `effects` lines, not
+a user rule that is merely named `Old_…`. Entries are keyed by package, so two packages with a
+component of the same name don't hide each other.
+
+`@grain` changes are reported `unclassified` in slice 1 (a changed `@grain` is breaking in
+principle; the class table above is where it will land).
+
+**The flag.** With `--code` (the default when `HEAD` is a rev), a weakening or breaking entry is
+flagged (`D001`, an error, exit 1) when code it governs changed between `BASE` and `HEAD`. The
+code is found through `bind`: the entry's item (an `effects` line's component, a rule's
+arguments, a check's subject and the interfaces and components it binds) is looked up in the
+`bind` blocks of both sides; a `file` entry governs that file, a `module` entry the files of that
+module, any other entry the `.rs` files under the binding's root that mention its last path
+segment. The finding names the entry and those code paths. A weakening with no governed code
+changed is not flagged. `--fail-on weakening` also exits 1 for any weakening or breaking entry
+**and for any unclassified one**: it fails closed, because an unclassified change may hide a
+weakening. The plain run reports each unclassified entry (`D004`) with a note saying so, and
+names the governed code that changed with it. `--fail-on breaking` exits 1 for breaking ones only.
+
+A positional that is both a rev and an existing path is refused as ambiguous (put paths after
+`--`). The working tree is what git tracks plus what it doesn't ignore; symlinks aren't followed.
+A removed entry has no place in HEAD: the JSON says `"side": "base"` and its line is a BASE line
+(SARIF points at line 1 of the file).
+
+Known limit: BASE and HEAD are compared as endpoints (`git diff BASE HEAD`). When BASE isn't an
+ancestor of HEAD, changes made only on BASE's side show as reversed; comparing from the merge base
+is for a later slice.
+
+Slice 1 doesn't cover `surface` changes, `@grain`, laws and checks beyond the above.
 
 ## 17. Graphs
 

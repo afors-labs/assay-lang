@@ -1,0 +1,383 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "runs": [
+    {
+      "properties": {
+        "command": "diff"
+      },
+      "results": [
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "endColumn": 1,
+                  "endLine": 4,
+                  "startColumn": 1,
+                  "startLine": 4
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "breaking `demo::Req`: required field `b` added"
+          },
+          "ruleId": "D003"
+        },
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "endColumn": 1,
+                  "endLine": 5,
+                  "startColumn": 1,
+                  "startLine": 5
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "breaking `demo::Rm`: field `b` removed"
+          },
+          "ruleId": "D003"
+        },
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "endColumn": 1,
+                  "endLine": 6,
+                  "startColumn": 1,
+                  "startLine": 6
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "breaking `demo::Mode`: variant `B` removed"
+          },
+          "ruleId": "D003"
+        },
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "endColumn": 1,
+                  "endLine": 11,
+                  "startColumn": 1,
+                  "startLine": 11
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "breaking `demo::Sig`: signature of `s` changed"
+          },
+          "ruleId": "D003"
+        },
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "endColumn": 1,
+                  "endLine": 1,
+                  "startColumn": 1,
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "breaking `demo::Old`: removed (in BASE at line 17)"
+          },
+          "ruleId": "D003"
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "endColumn": 1,
+                  "endLine": 24,
+                  "startColumn": 1,
+                  "startLine": 24
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "weakening `Meter_effects` (effects none → net) and the code it governs changed together: code/src/lib.rs"
+          },
+          "relatedLocations": [
+            {
+              "id": 0,
+              "message": {
+                "text": "governed code that changed"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "code/src/lib.rs"
+                },
+                "region": {
+                  "startColumn": 1,
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "ruleId": "D001"
+        },
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "endColumn": 1,
+                  "endLine": 27,
+                  "startColumn": 1,
+                  "startLine": 27
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "weakening `Quiet_effects`: effects none → net"
+          },
+          "ruleId": "D002"
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "endColumn": 1,
+                  "endLine": 33,
+                  "startColumn": 1,
+                  "startLine": 33
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "weakening `demo::loosened` (`tol` abs wider) and the code it governs changed together: code/src/lib.rs"
+          },
+          "relatedLocations": [
+            {
+              "id": 0,
+              "message": {
+                "text": "governed code that changed"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "code/src/lib.rs"
+                },
+                "region": {
+                  "startColumn": 1,
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "ruleId": "D001"
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "endColumn": 1,
+                  "endLine": 1,
+                  "startColumn": 1,
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "weakening `demo::gone` (removed) (in BASE at line 35) and the code it governs changed together: code/src/lib.rs"
+          },
+          "relatedLocations": [
+            {
+              "id": 0,
+              "message": {
+                "text": "governed code that changed"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "code/src/lib.rs"
+                },
+                "region": {
+                  "startColumn": 1,
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "ruleId": "D001"
+        },
+        {
+          "level": "note",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "endColumn": 1,
+                  "endLine": 36,
+                  "startColumn": 1,
+                  "startLine": 36
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "unclassified `demo::body`: body changed; it may hide a weakening (code it governs changed too: code/src/lib.rs)"
+          },
+          "relatedLocations": [
+            {
+              "id": 0,
+              "message": {
+                "text": "governed code that changed"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "code/src/lib.rs"
+                },
+                "region": {
+                  "startColumn": 1,
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "ruleId": "D004"
+        },
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "endColumn": 1,
+                  "endLine": 44,
+                  "startColumn": 1,
+                  "startLine": 44
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "weakening `excepted_now`: `except` added: `Api::run`"
+          },
+          "ruleId": "D002"
+        }
+      ],
+      "tool": {
+        "driver": {
+          "name": "assay",
+          "rules": [
+            {
+              "fullDescription": {
+                "text": "Check the code change against the weaker spec: land the weakening on its own first, or restore the entry."
+              },
+              "help": {
+                "text": "Check the code change against the weaker spec: land the weakening on its own first, or restore the entry."
+              },
+              "id": "D001",
+              "name": "weakened_with_code",
+              "shortDescription": {
+                "text": "a weakened or breaking entry whose governed code changed in the same diff"
+              }
+            },
+            {
+              "fullDescription": {
+                "text": "A note for the reviewer: the spec promises less than before."
+              },
+              "help": {
+                "text": "A note for the reviewer: the spec promises less than before."
+              },
+              "id": "D002",
+              "name": "weakening",
+              "shortDescription": {
+                "text": "an entry weakened"
+              }
+            },
+            {
+              "fullDescription": {
+                "text": "A note for the reviewer: users of the entry must change."
+              },
+              "help": {
+                "text": "A note for the reviewer: users of the entry must change."
+              },
+              "id": "D003",
+              "name": "breaking",
+              "shortDescription": {
+                "text": "a breaking change to an entry"
+              }
+            },
+            {
+              "fullDescription": {
+                "text": "Read the change: this slice doesn't guess a class for it."
+              },
+              "help": {
+                "text": "Read the change: this slice doesn't guess a class for it."
+              },
+              "id": "D004",
+              "name": "unclassified_change",
+              "shortDescription": {
+                "text": "a change `assay diff` can't classify yet"
+              }
+            }
+          ],
+          "version": "0.0.1"
+        }
+      }
+    }
+  ],
+  "version": "2.1.0"
+}

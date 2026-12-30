@@ -1,0 +1,345 @@
+{
+  "base": "v1",
+  "changes": [
+    {
+      "class": "additive",
+      "code": [],
+      "entry": "demo::Opt",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "type",
+      "line": 3,
+      "side": "head",
+      "why": "optional field `b` added"
+    },
+    {
+      "class": "breaking",
+      "code": [],
+      "entry": "demo::Req",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "type",
+      "line": 4,
+      "side": "head",
+      "why": "required field `b` added"
+    },
+    {
+      "class": "breaking",
+      "code": [],
+      "entry": "demo::Rm",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "type",
+      "line": 5,
+      "side": "head",
+      "why": "field `b` removed"
+    },
+    {
+      "class": "breaking",
+      "code": [],
+      "entry": "demo::Mode",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "type",
+      "line": 6,
+      "side": "head",
+      "why": "variant `B` removed"
+    },
+    {
+      "class": "breaking",
+      "code": [],
+      "entry": "demo::Sig",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "interface",
+      "line": 11,
+      "side": "head",
+      "why": "signature of `s` changed"
+    },
+    {
+      "class": "additive",
+      "code": [],
+      "entry": "demo::Gauge",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "interface",
+      "line": 14,
+      "side": "head",
+      "why": "operation `extra` added"
+    },
+    {
+      "class": "breaking",
+      "code": [],
+      "entry": "demo::Old",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "interface",
+      "line": 17,
+      "side": "base",
+      "why": "removed"
+    },
+    {
+      "class": "additive",
+      "code": [],
+      "entry": "demo::Newer",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "interface",
+      "line": 18,
+      "side": "head",
+      "why": "added"
+    },
+    {
+      "class": "weakening",
+      "code": [
+        "code/src/lib.rs"
+      ],
+      "entry": "Meter_effects",
+      "file": "demo.assay",
+      "flagged": true,
+      "kind": "effects",
+      "line": 24,
+      "side": "head",
+      "why": "effects none → net"
+    },
+    {
+      "class": "weakening",
+      "code": [],
+      "entry": "Quiet_effects",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "effects",
+      "line": 27,
+      "side": "head",
+      "why": "effects none → net"
+    },
+    {
+      "class": "weakening",
+      "code": [
+        "code/src/lib.rs"
+      ],
+      "entry": "demo::loosened",
+      "file": "demo.assay",
+      "flagged": true,
+      "kind": "check",
+      "line": 33,
+      "side": "head",
+      "why": "`tol` abs wider"
+    },
+    {
+      "class": "strengthening",
+      "code": [],
+      "entry": "demo::tightened",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "check",
+      "line": 34,
+      "side": "head",
+      "why": "`tol` abs tighter"
+    },
+    {
+      "class": "weakening",
+      "code": [
+        "code/src/lib.rs"
+      ],
+      "entry": "demo::gone",
+      "file": "demo.assay",
+      "flagged": true,
+      "kind": "check",
+      "line": 35,
+      "side": "base",
+      "why": "removed"
+    },
+    {
+      "class": "unclassified",
+      "code": [
+        "code/src/lib.rs"
+      ],
+      "entry": "demo::body",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "check",
+      "line": 36,
+      "side": "head",
+      "why": "body changed"
+    },
+    {
+      "class": "strengthening",
+      "code": [],
+      "entry": "demo::fresh",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "check",
+      "line": 37,
+      "side": "head",
+      "why": "added"
+    },
+    {
+      "class": "weakening",
+      "code": [],
+      "entry": "excepted_now",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "rule",
+      "line": 44,
+      "side": "head",
+      "why": "`except` added: `Api::run`"
+    },
+    {
+      "class": "strengthening",
+      "code": [],
+      "entry": "excepted_before",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "rule",
+      "line": 45,
+      "side": "head",
+      "why": "`except` removed: `Shop::run`"
+    }
+  ],
+  "findings": [
+    {
+      "code": "D003",
+      "column": 1,
+      "end_column": 1,
+      "end_line": 4,
+      "file": "demo.assay",
+      "line": 4,
+      "message": "breaking `demo::Req`: required field `b` added",
+      "severity": "warning"
+    },
+    {
+      "code": "D003",
+      "column": 1,
+      "end_column": 1,
+      "end_line": 5,
+      "file": "demo.assay",
+      "line": 5,
+      "message": "breaking `demo::Rm`: field `b` removed",
+      "severity": "warning"
+    },
+    {
+      "code": "D003",
+      "column": 1,
+      "end_column": 1,
+      "end_line": 6,
+      "file": "demo.assay",
+      "line": 6,
+      "message": "breaking `demo::Mode`: variant `B` removed",
+      "severity": "warning"
+    },
+    {
+      "code": "D003",
+      "column": 1,
+      "end_column": 1,
+      "end_line": 11,
+      "file": "demo.assay",
+      "line": 11,
+      "message": "breaking `demo::Sig`: signature of `s` changed",
+      "severity": "warning"
+    },
+    {
+      "code": "D003",
+      "column": 1,
+      "end_column": 1,
+      "end_line": 1,
+      "file": "demo.assay",
+      "line": 1,
+      "message": "breaking `demo::Old`: removed (in BASE at line 17)",
+      "severity": "warning"
+    },
+    {
+      "code": "D001",
+      "column": 1,
+      "end_column": 1,
+      "end_line": 24,
+      "file": "demo.assay",
+      "line": 24,
+      "message": "weakening `Meter_effects` (effects none → net) and the code it governs changed together: code/src/lib.rs",
+      "related": [
+        {
+          "column": 1,
+          "file": "code/src/lib.rs",
+          "line": 1,
+          "message": "governed code that changed"
+        }
+      ],
+      "severity": "error"
+    },
+    {
+      "code": "D002",
+      "column": 1,
+      "end_column": 1,
+      "end_line": 27,
+      "file": "demo.assay",
+      "line": 27,
+      "message": "weakening `Quiet_effects`: effects none → net",
+      "severity": "warning"
+    },
+    {
+      "code": "D001",
+      "column": 1,
+      "end_column": 1,
+      "end_line": 33,
+      "file": "demo.assay",
+      "line": 33,
+      "message": "weakening `demo::loosened` (`tol` abs wider) and the code it governs changed together: code/src/lib.rs",
+      "related": [
+        {
+          "column": 1,
+          "file": "code/src/lib.rs",
+          "line": 1,
+          "message": "governed code that changed"
+        }
+      ],
+      "severity": "error"
+    },
+    {
+      "code": "D001",
+      "column": 1,
+      "end_column": 1,
+      "end_line": 1,
+      "file": "demo.assay",
+      "line": 1,
+      "message": "weakening `demo::gone` (removed) (in BASE at line 35) and the code it governs changed together: code/src/lib.rs",
+      "related": [
+        {
+          "column": 1,
+          "file": "code/src/lib.rs",
+          "line": 1,
+          "message": "governed code that changed"
+        }
+      ],
+      "severity": "error"
+    },
+    {
+      "code": "D004",
+      "column": 1,
+      "end_column": 1,
+      "end_line": 36,
+      "file": "demo.assay",
+      "line": 36,
+      "message": "unclassified `demo::body`: body changed; it may hide a weakening (code it governs changed too: code/src/lib.rs)",
+      "related": [
+        {
+          "column": 1,
+          "file": "code/src/lib.rs",
+          "line": 1,
+          "message": "governed code that changed"
+        }
+      ],
+      "severity": "info"
+    },
+    {
+      "code": "D002",
+      "column": 1,
+      "end_column": 1,
+      "end_line": 44,
+      "file": "demo.assay",
+      "line": 44,
+      "message": "weakening `excepted_now`: `except` added: `Api::run`",
+      "severity": "warning"
+    }
+  ],
+  "head": "v2"
+}

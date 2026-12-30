@@ -17,6 +17,7 @@ use std::process::ExitCode;
 
 mod conform;
 mod coverage;
+mod diff;
 mod draft;
 mod mcp;
 mod report;
@@ -65,6 +66,16 @@ const USAGE: &str = "usage:
                                  (0-100) of the `pub` ones are covered or reached (default:
                                  `[check] coverage_min` in assay.toml)
       --format text|json|sarif   how to report (default text); json and sarif list the findings in one shape
+  assay diff BASE [HEAD] [PATH...]
+                                 classify what changed in the specs between two git revs (HEAD defaults to
+                                 the working tree): strengthening, neutral, additive, weakening, breaking
+                                 or unclassified, per entry; a weakening or breaking one whose bound code
+                                 changed in the same diff is flagged (D001). Paths limit the spec files
+                                 read; put a path that is also a rev name after `--`
+      --format text|json|sarif   how to report (default text)
+      --fail-on weakening|breaking  also exit 1 for these (default: only what is flagged); `weakening`
+                                 includes unclassified changes, which may hide a weakening
+      --code, --no-code          flag against the code (default: on when HEAD is a rev)
   assay draft --from-code DIR    write a first spec for the Rust crate in DIR, from its public items and
                                  the code facts: no rules or effects claimed, what the code does as comments
       --package NAME             the package, if DIR holds several (a workspace)
@@ -101,6 +112,7 @@ fn main() -> ExitCode {
         Some("test") => test(&args[1..]),
         Some("conform") => conform::conform(&args[1..]),
         Some("rules") => rules::rules(&args[1..]),
+        Some("diff") => diff::diff(&args[1..]),
         Some("coverage") => coverage::coverage(&args[1..]),
         Some("draft") => draft::draft(&args[1..]),
         Some("mcp") => mcp::mcp(&args[1..]),

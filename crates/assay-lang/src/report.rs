@@ -277,6 +277,20 @@ pub const CODES: &[Code] = &[
         "Loosen the `where` or the `given`, so some cases reach the check.",
     ),
     c(
+        "D001",
+        "weakened_with_code",
+        "a weakened or breaking entry whose governed code changed in the same diff",
+        "Check the code change against the weaker spec: land the weakening on its own first, or restore the entry.",
+    ),
+    c("D002", "weakening", "an entry weakened", "A note for the reviewer: the spec promises less than before."),
+    c("D003", "breaking", "a breaking change to an entry", "A note for the reviewer: users of the entry must change."),
+    c(
+        "D004",
+        "unclassified_change",
+        "a change `assay diff` can't classify yet",
+        "Read the change: this slice doesn't guess a class for it.",
+    ),
+    c(
         "K001",
         "not_covered",
         "code the spec doesn't cover",
