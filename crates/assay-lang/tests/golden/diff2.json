@@ -1,0 +1,82 @@
+{
+  "base": "v1",
+  "changes": [
+    {
+      "class": "additive",
+      "code": [],
+      "entry": "demo::db",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "store",
+      "line": 4,
+      "side": "head",
+      "why": "table `orders`: column `extra` added"
+    },
+    {
+      "class": "breaking",
+      "code": [],
+      "entry": "demo::S",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "machine",
+      "line": 7,
+      "side": "head",
+      "why": "transition `A -> C` added; transition `B -> C` removed"
+    },
+    {
+      "class": "breaking",
+      "code": [],
+      "entry": "demo::F",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "frame",
+      "line": 11,
+      "side": "head",
+      "why": "`@key` removed from `id`; `@grain` changed"
+    },
+    {
+      "class": "breaking",
+      "code": [],
+      "entry": "demo::api",
+      "file": "demo.assay",
+      "flagged": false,
+      "kind": "surface",
+      "line": 12,
+      "side": "head",
+      "why": "range of field `x` of `a` narrower: less is accepted; field `y` removed from `a`; range of response of `a` wider: a looser guarantee"
+    }
+  ],
+  "findings": [
+    {
+      "code": "D003",
+      "column": 1,
+      "end_column": 1,
+      "end_line": 7,
+      "file": "demo.assay",
+      "line": 7,
+      "message": "breaking `demo::S`: transition `A -> C` added; transition `B -> C` removed",
+      "severity": "warning"
+    },
+    {
+      "code": "D003",
+      "column": 1,
+      "end_column": 1,
+      "end_line": 11,
+      "file": "demo.assay",
+      "line": 11,
+      "message": "breaking `demo::F`: `@key` removed from `id`; `@grain` changed",
+      "severity": "warning"
+    },
+    {
+      "code": "D003",
+      "column": 1,
+      "end_column": 1,
+      "end_line": 12,
+      "file": "demo.assay",
+      "line": 12,
+      "message": "breaking `demo::api`: range of field `x` of `a` narrower: less is accepted; field `y` removed from `a`; range of response of `a` wider: a looser guarantee",
+      "severity": "warning"
+    }
+  ],
+  "head": "v2"
+}
