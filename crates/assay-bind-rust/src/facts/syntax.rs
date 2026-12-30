@@ -45,6 +45,8 @@ pub struct Syntax {
     pub ends: Vec<(String, Pos)>,
     /// Every call and macro, with the string literal it was given, for reading SQL.
     pub sql: Vec<SqlCall>,
+    /// Where each [`SqlCall`] is, by its `at`.
+    pub sql_at: std::collections::HashMap<Pos, usize>,
 }
 
 /// A call (`query("…")`, `conn.execute("…", p)`, `query!("…")`), as far as SQL goes.
@@ -52,11 +54,21 @@ pub struct Syntax {
 pub struct SqlCall {
     /// Where the callee is named, as the index has it.
     pub at: Pos,
-    /// The first argument that is a string literal.
+    /// The argument that holds the SQL (the first; the second of `Statement::from_string`), when
+    /// it is a string literal.
     pub literal: Option<String>,
-    /// A method call on something that was itself given a string literal
-    /// (`query("…").bind(x).execute(&pool)`: `bind` and `execute` are part of that statement).
-    pub chained: bool,
+    /// For a method call: where the call at the start of its receiver chain is named
+    /// (`query("…").bind(x).execute(&pool)`: `bind` and `execute` belong to the statement
+    /// `query` was given). `None` when the chain starts at something that isn't a call.
+    pub head: Option<Pos>,
+}
+
+/// Which argument of a call holds its SQL.
+fn sql_arg(name: &str) -> usize {
+    match name {
+        "from_string" | "from_sql_and_values" => 1,
+        _ => 0,
+    }
 }
 
 /// The text of a string literal argument: `"…"`, `&"…"`, `("…")`.
@@ -79,20 +91,6 @@ fn macro_lit(m: &syn::Macro) -> Option<String> {
     match m.tokens.clone().into_iter().next()? {
         TokenTree::Literal(l) => syn::parse_str::<syn::LitStr>(&l.to_string()).ok().map(|s| s.value()),
         _ => None,
-    }
-}
-
-/// Whether what a method is called on was itself given a string literal.
-fn fed_literal(e: &syn::Expr) -> bool {
-    match e {
-        syn::Expr::MethodCall(m) => m.args.iter().any(|a| str_lit(a).is_some()) || fed_literal(&m.receiver),
-        syn::Expr::Call(c) => c.args.iter().any(|a| str_lit(a).is_some()),
-        syn::Expr::Macro(m) => macro_lit(&m.mac).is_some(),
-        syn::Expr::Await(a) => fed_literal(&a.base),
-        syn::Expr::Try(t) => fed_literal(&t.expr),
-        syn::Expr::Paren(p) => fed_literal(&p.expr),
-        syn::Expr::Reference(r) => fed_literal(&r.expr),
-        _ => false,
     }
 }
 
@@ -179,6 +177,7 @@ pub fn read(text: &str) -> Result<Syntax, String> {
         inline: Vec::new(),
     };
     v.visit_file(&file);
+    v.out.sql_at = v.out.sql.iter().enumerate().map(|(i, c)| (c.at, i)).collect();
     Ok(v.out)
 }
 
@@ -195,6 +194,25 @@ struct Visitor<'a> {
 }
 
 impl Visitor<'_> {
+    /// Where the call at the start of a receiver chain is named: `query` of
+    /// `query("…").bind(x).await?.execute(&pool)`.
+    fn head_of(&self, e: &syn::Expr) -> Option<Pos> {
+        match e {
+            syn::Expr::MethodCall(m) => self.head_of(&m.receiver).or_else(|| Some(self.pos(m.method.span().start()))),
+            syn::Expr::Call(c) => match &*c.func {
+                syn::Expr::Path(p) => p.path.segments.last().map(|l| self.pos(l.ident.span().start())),
+                _ => None,
+            },
+            syn::Expr::Macro(m) => m.mac.path.segments.last().map(|l| self.pos(l.ident.span().start())),
+            syn::Expr::Await(a) => self.head_of(&a.base),
+            syn::Expr::Try(t) => self.head_of(&t.expr),
+            syn::Expr::Paren(p) => self.head_of(&p.expr),
+            syn::Expr::Reference(r) => self.head_of(&r.expr),
+            syn::Expr::Group(g) => self.head_of(&g.expr),
+            _ => None,
+        }
+    }
+
     fn pos(&self, lc: proc_macro2::LineColumn) -> Pos {
         let line = lc.line.saturating_sub(1);
         let text = self.lines.get(line).copied().unwrap_or("");
@@ -460,7 +478,11 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
                 closure,
             });
         }
-        self.out.sql.push(SqlCall { at, literal: m.args.iter().find_map(str_lit), chained: fed_literal(&m.receiver) });
+        self.out.sql.push(SqlCall {
+            at,
+            literal: m.args.iter().nth(sql_arg(&method)).and_then(str_lit),
+            head: self.head_of(&m.receiver),
+        });
         if matches!(method.as_str(), "commit" | "rollback") {
             if let Some(name) = single_ident(&m.receiver) {
                 self.out.ends.push((name, at));
@@ -476,8 +498,8 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
                 let name = last.ident.to_string();
                 self.out.sql.push(SqlCall {
                     at: self.pos(last.ident.span().start()),
-                    literal: c.args.iter().find_map(str_lit),
-                    chained: false,
+                    literal: c.args.iter().nth(sql_arg(&name)).and_then(str_lit),
+                    head: None,
                 });
                 if name == "drop" && c.args.len() == 1 {
                     if let Some(x) = single_ident(&c.args[0]) {
@@ -520,11 +542,7 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
 
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         if let Some(last) = m.path.segments.last() {
-            self.out.sql.push(SqlCall {
-                at: self.pos(last.ident.span().start()),
-                literal: macro_lit(m),
-                chained: false,
-            });
+            self.out.sql.push(SqlCall { at: self.pos(last.ident.span().start()), literal: macro_lit(m), head: None });
         }
         self.awaits_in(m.tokens.clone());
         visit::visit_macro(self, m);

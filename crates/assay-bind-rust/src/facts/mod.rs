@@ -169,7 +169,8 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
             }
         } else if sym.is_function() {
             for e in effects::of(&sym.path()) {
-                let found = if *e == "db" { database(syn, sym.name(), o.start) } else { vec![e.to_string()] };
+                let found =
+                    if *e == "db" { database(syn, &sym.path(), sym.name(), o.start) } else { vec![e.to_string()] };
                 if found.len() == 1 && found[0] == "db" {
                     facts.notes.push(coarse_note(syn, &loc(o.start), &sym.shown(), o.start));
                 }
@@ -261,17 +262,22 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
 /// `db.read(t)` / `db.write(t)` for each table a literal names, nothing for the rest of a
 /// statement that did (`.bind(x)`, `.execute(&pool)`), `db.connect` for a call that only opens,
 /// commits or closes, and `db`, any table, for the rest (SQL built at runtime, a query builder,
-/// a literal the scanner can't read).
-fn database(syn: &syntax::Syntax, name: &str, at: Pos) -> Vec<String> {
-    let call = syn.sql.iter().find(|c| c.at == at);
+/// a literal the scanner can't read, a client that isn't SQL).
+fn database(syn: &syntax::Syntax, path: &str, name: &str, at: Pos) -> Vec<String> {
+    let call = syn.sql_at.get(&at).map(|&i| &syn.sql[i]);
     if let Some(call) = call {
-        // A value bound to a placeholder isn't SQL, whatever it says.
-        if !name.starts_with("bind") {
+        // A value bound to a placeholder isn't SQL, whatever it says. And only a SQL client's
+        // strings are SQL (a key of `redis`, a collection of `mongodb` aren't).
+        if !name.starts_with("bind") && speaks_sql(path, name) {
             if let Some(access) = call.literal.as_deref().and_then(sql::scan) {
                 return access.iter().map(sql::Access::effect).collect();
             }
         }
-        if call.chained {
+        // A call on the statement a literal gave (`query("…").bind(x).execute(&pool)`): the
+        // statement's own tables. Only when the call at the head of the chain was given SQL the
+        // scanner read; `connect("url")?.execute(&sql)` is not that.
+        let head = call.head.and_then(|h| syn.sql_at.get(&h)).map(|&i| &syn.sql[i]);
+        if head.and_then(|h| h.literal.as_deref()).is_some_and(|l| sql::scan(l).is_some()) {
             return Vec::new();
         }
     }
@@ -279,6 +285,24 @@ fn database(syn: &syntax::Syntax, name: &str, at: Pos) -> Vec<String> {
         return vec!["db.connect".into()];
     }
     vec!["db".into()]
+}
+
+/// Whether the call is into a client whose string arguments are SQL.
+fn speaks_sql(path: &str, name: &str) -> bool {
+    const SQL: &[&str] = &[
+        "sqlx::",
+        "sqlx_core::",
+        "sqlx_postgres::",
+        "sqlx_sqlite::",
+        "sqlx_mysql::",
+        "postgres::",
+        "tokio_postgres::",
+        "deadpool_postgres::",
+        "rusqlite::",
+    ];
+    SQL.iter().any(|p| path.starts_with(p))
+        || (path.starts_with("diesel::") && name == "sql_query")
+        || (path.starts_with("sea_orm::") && matches!(name, "from_string" | "from_sql_and_values"))
 }
 
 /// Calls into a client that touch no table: opening and closing connections and transactions.
@@ -307,7 +331,7 @@ const CONNECTION: &[&str] = &[
 
 /// Why a database call is coarse, for the facts' notes.
 fn coarse_note(syn: &syntax::Syntax, at: &Loc, via: &str, pos: Pos) -> String {
-    let why = match syn.sql.iter().find(|c| c.at == pos) {
+    let why = match syn.sql_at.get(&pos).map(|&i| &syn.sql[i]) {
         Some(c) if c.literal.is_some() => "its SQL isn't a statement on named tables the scanner reads",
         _ => "it has no SQL string literal (built at runtime, or a query builder)",
     };
