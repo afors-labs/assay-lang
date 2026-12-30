@@ -23,7 +23,7 @@ pub mod scip;
 pub mod syntax;
 mod tree;
 
-use assay_facts::{CodeItem, CodeKind, Facts, Function, Loc, Ref, Scope, Use};
+use assay_facts::{CodeItem, CodeKind, Facts, Function, Loc, Ref, Scope, Use, Visibility};
 use std::path::Path;
 use syntax::Pos;
 
@@ -82,6 +82,7 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
     let in_test = |p: Pos| syn.tests.iter().any(|&r| within(p, r));
     tree.document(d, syn, package);
     // Functions, and the ranges they cover.
+    let first_item = facts.items.len();
     let mut fns: Vec<Reading> = Vec::new();
     for o in d.occurrences.iter().filter(|o| o.definition) {
         let Some(sym) = scip::parse_symbol(&o.symbol) else { continue };
@@ -209,6 +210,21 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
             uses: uses.iter().enumerate().filter(|(_, p)| inside(**p)).map(|(k, _)| k).collect(),
         };
         f.scopes.push(scope);
+    }
+    // rust-analyzer names what a function body declares by its module (`demo/helper().`), as if
+    // the body weren't there. Nothing outside the body can name it, so it is never public.
+    let bodies: Vec<(Pos, Pos)> = fns.iter().map(|r| r.range).collect();
+    let in_body = |p: Pos| bodies.iter().any(|&(s, e)| s < p && p < e);
+    let pos = |l: &Loc| (l.line - 1, l.col - 1);
+    for r in &mut fns {
+        if in_body(pos(&r.f.at)) {
+            r.f.visibility = Visibility::Private;
+        }
+    }
+    for i in &mut facts.items[first_item..] {
+        if in_body(pos(&i.at)) {
+            i.visibility = Visibility::Private;
+        }
     }
     facts.functions.extend(fns.into_iter().map(|r| r.f));
 }

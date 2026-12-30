@@ -444,3 +444,33 @@ impl v2::Client {
     let send = v["parts"].as_array().unwrap().iter().find(|p| p["name"] == "v2::Client::send").unwrap();
     assert_eq!(send["status"], "not_covered", "{send}");
 }
+
+/// Items declared inside a function body can't be named from anywhere else, so they are never
+/// public, whatever rust-analyzer calls them.
+#[test]
+fn items_inside_a_function_body_are_never_public() {
+    let lib = "\
+pub fn outer() {
+    mod inner {
+        pub fn g() {}
+    }
+    pub fn helper() {}
+    struct S;
+    impl S {
+        pub fn m(&self) {}
+    }
+    inner::g();
+    helper();
+    S.m();
+}
+";
+    let dir = plant_crate("bodies", "", &[("src/lib.rs", lib)]);
+    let v = parts(&dir);
+    // The nested `pub fn` is not merely capped, it is private.
+    assert!(v.contains(&("helper".into(), "private".into())), "{v:?}");
+    for (n, vis) in &v {
+        if n != "outer" {
+            assert_ne!(vis, "public", "{n} in {v:?}");
+        }
+    }
+}
