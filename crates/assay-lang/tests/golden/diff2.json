@@ -32,7 +32,7 @@
       "kind": "frame",
       "line": 11,
       "side": "head",
-      "why": "`@key` removed from `id`; `@grain` changed"
+      "why": "`@key` written or dropped on the column that is the key anyway; `@grain` changed"
     },
     {
       "class": "breaking",
@@ -64,7 +64,7 @@
       "end_line": 11,
       "file": "demo.assay",
       "line": 11,
-      "message": "breaking `demo::F`: `@key` removed from `id`; `@grain` changed",
+      "message": "breaking `demo::F`: `@key` written or dropped on the column that is the key anyway; `@grain` changed",
       "severity": "warning"
     },
     {

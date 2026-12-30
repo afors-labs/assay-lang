@@ -57,6 +57,9 @@ struct Entry {
     pkg: String,
     /// The spec items whose code this entry governs (short names).
     subjects: Vec<String>,
+    /// The item's tokens as written, for the entries whose value leaves some of them out: a
+    /// change here with an equal value is reported, never called formatting.
+    sig: Option<String>,
 }
 
 struct Side {
@@ -226,6 +229,7 @@ impl Side {
                     line: c.origin.line,
                     pkg: c.origin.package.clone(),
                     subjects,
+                    sig: None,
                 },
             );
         }
@@ -241,10 +245,12 @@ impl Side {
                     line,
                     pkg: package_of(&t.name),
                     subjects: vec![assay_ir::short(&t.name).to_string()],
+                    sig: None,
                 },
             );
         }
-        for i in &module.ifaces {
+        // A surface a check uses is also in `module.ifaces`; it is indexed once, as `surface:`.
+        for i in module.ifaces.iter().filter(|i| i.kind.as_str() != "surface") {
             let (path, line) = conform::item_site(&locs, &i.name).unwrap_or_default();
             entries.insert(
                 format!("item:{}", i.name),
@@ -256,6 +262,7 @@ impl Side {
                     line,
                     pkg: package_of(&i.name),
                     subjects: vec![assay_ir::short(&i.name).to_string()],
+                    sig: None,
                 },
             );
         }
@@ -273,13 +280,16 @@ impl Side {
             let fd = self.an.file(f);
             for item in &fd.parse.file.items {
                 let text = |sp: assay_syntax::Span| &fd.text[sp.start as usize..sp.end as usize];
-                let (kind, name, value) = match &item.kind {
+                let own_attrs = || -> Vec<String> { item.attrs.iter().map(|a| significant(text(a.span))).collect() };
+                let (kind, name, value, subjects) = match &item.kind {
                     ItemKind::Store { name, store_kind, frames } => {
                         let fr: serde_json::Map<String, Value> =
                             frames.iter().map(|x| (x.name.text.clone(), frame_value(x, &fd.text))).collect();
-                        ("store", name, json!({"kind": store_kind.text, "frames": fr}))
+                        let mut subjects = vec![name.text.clone()];
+                        subjects.extend(frames.iter().map(|x| x.name.text.clone()));
+                        ("store", name, json!({"kind": store_kind.text, "frames": fr, "attrs": own_attrs()}), subjects)
                     }
-                    ItemKind::Frame(fr) => ("frame", &fr.name, frame_value(fr, &fd.text)),
+                    ItemKind::Frame(fr) => ("frame", &fr.name, frame_value(fr, &fd.text), vec![fr.name.text.clone()]),
                     ItemKind::Machine { name, target, transitions } => {
                         let mut t: Vec<String> = transitions
                             .iter()
@@ -287,13 +297,13 @@ impl Side {
                             .collect();
                         t.sort();
                         t.dedup();
-                        (
-                            "machine",
-                            name,
-                            json!({"target": target.as_ref().map(|e| significant(text(e.span))), "transitions": t}),
-                        )
+                        // The machine governs the store its `for` target names, too.
+                        let mut subjects = vec![name.text.clone()];
+                        let target = target.as_ref().map(|e| significant(text(e.span)));
+                        subjects.extend(target.iter().filter_map(|t| t.split_whitespace().next()).map(str::to_string));
+                        ("machine", name, json!({"target": target, "transitions": t, "attrs": own_attrs()}), subjects)
                     }
-                    ItemKind::Iface { kind: assay_syntax::ast::IfaceKind::Surface, name, .. } => {
+                    ItemKind::Iface { kind: assay_syntax::ast::IfaceKind::Surface, name, members } => {
                         let mut v = surfaces.get(&qualified(&fd.package, &name.text)).cloned().unwrap_or(Value::Null);
                         // `@public(A, B)` is a set; any other attribute is kept as written.
                         let (mut public, mut other) = (Vec::new(), Vec::new());
@@ -314,10 +324,23 @@ impl Side {
                         public.dedup();
                         v["public"] = json!(public);
                         v["attrs"] = json!(other);
-                        ("surface", name, v)
+                        // A route's attributes (`@requires`, `@calls`, ...) as written, by route.
+                        let routes: serde_json::Map<String, Value> = members
+                            .iter()
+                            .filter_map(|m| match m {
+                                assay_syntax::ast::Member::Fn(f) => Some((
+                                    f.name.text.clone(),
+                                    json!(f.attrs.iter().map(|a| significant(text(a.span))).collect::<Vec<_>>()),
+                                )),
+                                _ => None,
+                            })
+                            .collect();
+                        v["route_attrs"] = Value::Object(routes);
+                        ("surface", name, v, vec![name.text.clone()])
                     }
                     _ => continue,
                 };
+                let sig = Some(significant(text(item.span)));
                 let name = qualified(&fd.package, &name.text);
                 let (line, _) = fd.human(item.span.start as usize);
                 entries.insert(
@@ -329,7 +352,8 @@ impl Side {
                         path: fd.path.clone(),
                         line,
                         pkg: fd.package.clone(),
-                        subjects: Vec::new(),
+                        subjects,
+                        sig,
                     },
                 );
             }
@@ -350,6 +374,7 @@ impl Side {
                         line,
                         pkg: b.package.clone(),
                         subjects: Vec::new(),
+                        sig: None,
                     },
                 );
             }
@@ -381,6 +406,7 @@ impl Side {
                     line: r.at.line,
                     pkg,
                     subjects,
+                    sig: None,
                 },
             );
         }
@@ -802,18 +828,31 @@ fn frame_parts(a: &Value, b: &Value, who: &str) -> Vec<Part> {
                 if o["ty"] != c["ty"] {
                     out.push((Class::Breaking, format!("{who}type of column `{n}` changed")));
                 }
-                for (flag, what) in [("key", "@key"), ("unique", "@unique")] {
-                    match (o[flag] == true, c[flag] == true) {
-                        (false, true) => out.push((Class::Strengthening, format!("{who}`{what}` added on `{n}`"))),
-                        (true, false) => out.push((Class::Weakening, format!("{who}`{what}` removed from `{n}`"))),
-                        _ => {}
-                    }
+                match (o["unique"] == true, c["unique"] == true) {
+                    (false, true) => out.push((Class::Strengthening, format!("{who}`@unique` added on `{n}`"))),
+                    (true, false) => out.push((Class::Weakening, format!("{who}`@unique` removed from `{n}`"))),
+                    _ => {}
                 }
             }
         }
     }
     for n in x.keys().filter(|n| !y.contains_key(*n)) {
         out.push((Class::Breaking, format!("{who}column `{n}` removed")));
+    }
+    // The key is the `@key` column, or `id` when none is marked (§5.2): it is the row's identity,
+    // so moving it is breaking like `@grain`; an explicit `@key` on `id` changes nothing.
+    let key = |cols: &serde_json::Map<String, Value>| -> Option<String> {
+        cols.iter()
+            .find(|(_, c)| c["key"] == true)
+            .map(|(n, _)| n.clone())
+            .or_else(|| cols.contains_key("id").then(|| "id".to_string()))
+    };
+    let (ka, kb) = (key(&x), key(&y));
+    if ka != kb {
+        let show = |k: &Option<String>| k.as_ref().map(|k| format!("`{k}`")).unwrap_or_else(|| "none".into());
+        out.push((Class::Breaking, format!("{who}key moved from {} to {}", show(&ka), show(&kb))));
+    } else if x.iter().any(|(n, c)| y.get(n).is_some_and(|d| d["key"] != c["key"])) {
+        out.push((Class::Neutral, format!("{who}`@key` written or dropped on the column that is the key anyway")));
     }
     if a["grain"] != b["grain"] {
         out.push((Class::Breaking, format!("{who}`@grain` changed")));
@@ -844,6 +883,9 @@ fn store_parts(a: &Value, b: &Value) -> Vec<Part> {
     if a["kind"] != b["kind"] {
         out.push((Class::Unclassified, "the kind of store changed".into()));
     }
+    if a["attrs"] != b["attrs"] {
+        out.push((Class::Unclassified, "attributes of the store changed".into()));
+    }
     out
 }
 
@@ -867,8 +909,31 @@ fn machine_parts(a: &Value, b: &Value) -> Vec<Part> {
     for t in x.difference(&y).filter(|t| known(t, &sy)) {
         out.push((Class::Breaking, format!("transition `{t}` removed")));
     }
+    // A new row starts in a state with no incoming transition, or in any state when every state
+    // has one (§5.2). A start lost narrows what code may write: breaking.
+    let starts = |t: &BTreeSet<String>, s: &BTreeSet<String>| -> BTreeSet<String> {
+        let into: BTreeSet<String> =
+            t.iter().filter_map(|x| x.split_once(" -> ").map(|(_, to)| to.to_string())).collect();
+        let none: BTreeSet<String> = s.difference(&into).cloned().collect();
+        if none.is_empty() {
+            s.clone()
+        } else {
+            none
+        }
+    };
+    let (px, py) = (starts(&x, &sx), starts(&y, &sy));
+    for s in sx.intersection(&sy) {
+        match (px.contains(s), py.contains(s)) {
+            (true, false) => out.push((Class::Breaking, format!("state `{s}` can no longer start a row"))),
+            (false, true) => out.push((Class::Additive, format!("state `{s}` can now start a row"))),
+            _ => {}
+        }
+    }
     if a["target"] != b["target"] {
         out.push((Class::Unclassified, "the column the machine is for changed".into()));
+    }
+    if a["attrs"] != b["attrs"] {
+        out.push((Class::Unclassified, "attributes of the machine changed".into()));
     }
     out
 }
@@ -968,14 +1033,67 @@ fn route_parts(n: &str, a: &Value, b: &Value) -> Vec<Part> {
     out
 }
 
+/// The terms of a plain `@requires(A && B)`; `None` for anything with `||`, `!` or grouping.
+fn requires_terms(attr: &str) -> Option<BTreeSet<String>> {
+    let inner = attr.trim().strip_prefix("@requires")?.trim().strip_prefix('(')?.strip_suffix(')')?;
+    if inner.contains("||") || inner.contains('!') || inner.contains('(') || inner.contains(')') {
+        return None;
+    }
+    Some(inner.split("&&").map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect())
+}
+
+/// A route's attributes other than what `promises` carries are compared on their own. `@requires`
+/// is the set of conditions a caller must meet: fewer is weakening, more is strengthening. Any
+/// other attribute that changed is `unclassified`.
+fn route_attr_parts(n: &str, a: &Value, b: &Value) -> Vec<Part> {
+    let texts = |v: &Value| -> Vec<String> { strings(v).into_iter().collect() };
+    let (x, y) = (texts(a), texts(b));
+    let mut out = Vec::new();
+    let is_req = |t: &String| t.trim_start().starts_with("@requires");
+    let (rx, ry): (Vec<&String>, Vec<&String>) =
+        (x.iter().filter(|t| is_req(t)).collect(), y.iter().filter(|t| is_req(t)).collect());
+    if rx != ry {
+        let terms = |r: &[&String]| -> Option<BTreeSet<String>> {
+            let mut all = BTreeSet::new();
+            for t in r {
+                all.extend(requires_terms(t)?);
+            }
+            Some(all)
+        };
+        out.push(match (terms(&rx), terms(&ry)) {
+            (Some(p), Some(q)) if q.is_superset(&p) && p != q => {
+                (Class::Strengthening, format!("`@requires` of `{n}` tightened: more is required of a caller"))
+            }
+            (Some(p), Some(q)) if p.is_superset(&q) && p != q => {
+                (Class::Weakening, format!("`@requires` of `{n}` loosened: less is required of a caller"))
+            }
+            _ => (
+                Class::Unclassified,
+                format!("`@requires` of `{n}` changed in a way that isn't plainly looser or tighter"),
+            ),
+        });
+    }
+    let other = |v: &[String]| -> BTreeSet<String> { v.iter().filter(|t| !is_req(t)).cloned().collect() };
+    if other(&x) != other(&y) {
+        out.push((Class::Unclassified, format!("attributes of `{n}` changed")));
+    }
+    out
+}
+
 fn surface_parts(a: &Value, b: &Value) -> Vec<Part> {
     let mut out = Vec::new();
     let (x, y) = (by_name(&a["ops"]), by_name(&b["ops"]));
     for (n, o) in &y {
         match x.get(n) {
             None => out.push((Class::Additive, format!("route `{n}` added"))),
-            Some(p) if p != o => out.extend(route_parts(n, p, o)),
-            _ => {}
+            Some(p) => {
+                if p != o {
+                    out.extend(route_parts(n, p, o));
+                }
+                if a["route_attrs"][n] != b["route_attrs"][n] {
+                    out.extend(route_attr_parts(n, &a["route_attrs"][n], &b["route_attrs"][n]));
+                }
+            }
         }
     }
     for n in x.keys().filter(|n| !y.contains_key(*n)) {
@@ -988,7 +1106,7 @@ fn surface_parts(a: &Value, b: &Value) -> Vec<Part> {
     for n in p.difference(&q) {
         out.push((Class::Breaking, format!("`{n}` no longer public")));
     }
-    let rest = keys_differing(a, b, &["ops", "public"]);
+    let rest = keys_differing(a, b, &["ops", "public", "route_attrs"]);
     if !rest.is_empty() {
         out.push((Class::Unclassified, format!("{} changed", rest.join(", "))));
     }
@@ -1067,7 +1185,35 @@ fn opaque(key: &str) -> bool {
     key.starts_with("bind:")
 }
 
+/// A whole surface, store, frame, machine or item added or removed.
+fn whole(key: &str) -> bool {
+    ["item:", "surface:", "store:", "frame:", "machine:"].iter().any(|p| key.starts_with(p))
+}
+
+/// Every record or enum a type reference names.
+fn named_types(v: &Value, out: &mut BTreeSet<String>) {
+    match v {
+        Value::Object(o) => {
+            if o.get("kind").and_then(Value::as_str) == Some("named") {
+                if let Some(n) = o.get("name").and_then(Value::as_str) {
+                    out.insert(n.to_string());
+                }
+            }
+            o.values().for_each(|x| named_types(x, out));
+        }
+        Value::Array(a) => a.iter().for_each(|x| named_types(x, out)),
+        _ => {}
+    }
+}
+
 fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Change> {
+    let changed_types: BTreeSet<String> = head
+        .entries
+        .iter()
+        .filter(|(k, e)| k.starts_with("item:") && e.kind == "type")
+        .filter(|(k, e)| base.entries.get(*k).is_some_and(|o| o.value != e.value))
+        .map(|(_, e)| e.name.clone())
+        .collect();
     // Renames re-linked by `bind`: the old name's entry and the new one's name the same code.
     let mut base_entries: BTreeMap<String, Entry> = BTreeMap::new();
     for (k, e) in &base.entries {
@@ -1081,6 +1227,7 @@ fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Chan
                 line: e.line,
                 pkg: e.pkg.clone(),
                 subjects: e.subjects.clone(),
+                sig: e.sig.clone(),
             },
         );
     }
@@ -1169,7 +1316,7 @@ fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Chan
             (Some(a), None) => {
                 let c = if opaque(k) {
                     Class::Unclassified
-                } else if k.starts_with("item:") {
+                } else if whole(k) {
                     Class::Breaking
                 } else {
                     Class::Weakening
@@ -1179,7 +1326,7 @@ fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Chan
             (None, Some(b)) => {
                 let c = if opaque(k) {
                     Class::Unclassified
-                } else if k.starts_with("item:") {
+                } else if whole(k) {
                     Class::Additive
                 } else {
                     Class::Strengthening
@@ -1187,10 +1334,9 @@ fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Chan
                 (c, "added".to_string(), b, b.subjects.clone(), false)
             }
             (Some(a), Some(b)) => {
-                if a.value == b.value {
-                    continue;
-                }
-                let ps = if opaque(k) {
+                let mut ps = if a.value == b.value {
+                    Vec::new()
+                } else if opaque(k) {
                     vec![(
                         Class::Unclassified,
                         "binding pointed at different code: it can't be judged without the code".to_string(),
@@ -1198,6 +1344,30 @@ fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Chan
                 } else {
                     parts(&b.kind, &a.value, &b.value)
                 };
+                // Tokens changed that the value leaves out: reported, never called formatting.
+                if a.value == b.value && a.sig != b.sig {
+                    ps.push((Class::Unclassified, "changed outside what `assay diff` compares".to_string()));
+                }
+                if b.kind == "surface" {
+                    // Its contents come from bound code and from the types it names, which
+                    // aren't compared here: a change to either fails closed.
+                    let mut used = BTreeSet::new();
+                    named_types(&b.value["ops"], &mut used);
+                    named_types(&a.value["ops"], &mut used);
+                    for t in used.iter().filter(|t| changed_types.contains(*t)) {
+                        ps.push((
+                            Class::Unclassified,
+                            format!("type `{t}` used by the surface changed; its effect on callers isn't compared"),
+                        ));
+                    }
+                    if flag && !governed(assay_ir::short(&b.name), &b.pkg, [base, head], changed).is_empty() {
+                        ps.push((
+                            Class::Unclassified,
+                            "its bound code changed; the surface extracted from the code isn't compared yet"
+                                .to_string(),
+                        ));
+                    }
+                }
                 // Reordered or reformatted: nothing in it changed in meaning.
                 let Some(worst) = ps.iter().map(|p| p.0).max() else { continue };
                 let why = ps.iter().map(|p| p.1.clone()).collect::<Vec<_>>().join("; ");
@@ -1226,8 +1396,8 @@ fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Chan
             code,
         });
     }
-    // A file with no entry changed: either only how it reads changed, or something outside what
-    // slice 1 indexes did, which is reported rather than called formatting.
+    // A file with no entry changed: either only how it reads changed, or something
+    // `assay diff` doesn't compare did, which is reported rather than called formatting.
     let in_changes: BTreeSet<String> = out.iter().map(|c| c.path.to_string_lossy().to_string()).collect();
     let files: BTreeSet<&String> = base.texts.keys().chain(head.texts.keys()).collect();
     for f in files {

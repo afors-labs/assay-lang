@@ -803,8 +803,19 @@ fn a_store_or_frame_change_is_classified_by_row() {
             "breaking",
         ),
         ("grain_added", "frame F { id: id, a: u32 }", "frame F @grain(id) { id: id, a: u32 }", "demo::F", "breaking"),
-        ("key_added", "frame F { id: id, a: u32 }", "frame F { id: id @key, a: u32 }", "demo::F", "strengthening"),
-        ("key_removed", "frame F { id: id @key, a: u32 }", "frame F { id: id, a: u32 }", "demo::F", "weakening"),
+        // The key is the `@key` column, or `id` when none is marked: moving it is breaking, and an
+        // explicit `@key` on `id` changes nothing.
+        ("key_added", "frame F { id: id, a: u32 }", "frame F { id: id, a: u32 @key }", "demo::F", "breaking"),
+        ("key_removed", "frame F { id: id, a: u32 @key }", "frame F { id: id, a: u32 }", "demo::F", "breaking"),
+        ("key_explicit_on_id", "frame F { id: id, a: u32 }", "frame F { id: id @key, a: u32 }", "demo::F", "neutral"),
+        ("key_implicit_on_id", "frame F { id: id @key, a: u32 }", "frame F { id: id, a: u32 }", "demo::F", "neutral"),
+        (
+            "key_to_other_column",
+            "frame F { id: id, token: id }",
+            "frame F { id: id, token: id @key }",
+            "demo::F",
+            "breaking",
+        ),
         (
             "unique_added",
             "frame F { id: id, a: u32 }",
@@ -813,7 +824,7 @@ fn a_store_or_frame_change_is_classified_by_row() {
             "strengthening",
         ),
         ("unique_removed", "frame F { id: id, a: u32 @unique }", "frame F { id: id, a: u32 }", "demo::F", "weakening"),
-        ("key_moved", "frame F { id: id @key, a: u32 }", "frame F { id: id, a: u32 @key }", "demo::F", "weakening"),
+        ("key_moved", "frame F { id: id @key, a: u32 }", "frame F { id: id, a: u32 @key }", "demo::F", "breaking"),
         (
             "table_col_added",
             STORE2,
@@ -851,11 +862,11 @@ fn a_store_or_frame_change_is_classified_by_row() {
             "strengthening",
         ),
         (
-            "table_key_removed",
+            "table_key_explicit_dropped",
             STORE2,
             "store db: postgres {\n    frame orders { id: id, n: u32 }\n}\n",
             "demo::db",
-            "weakening",
+            "neutral",
         ),
         ("open_changed", "frame F { id: id, .. }", "frame F { id: id }", "demo::F", "unclassified"),
     ];
