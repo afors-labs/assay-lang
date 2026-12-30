@@ -70,9 +70,11 @@ const USAGE: &str = "usage:
                                  classify what changed in the specs between two git revs (HEAD defaults to
                                  the working tree): strengthening, neutral, additive, weakening, breaking
                                  or unclassified, per entry; a weakening or breaking one whose bound code
-                                 changed in the same diff is flagged (D001). Paths after `--` are paths
+                                 changed in the same diff is flagged (D001). Paths limit the spec files
+                                 read; put a path that is also a rev name after `--`
       --format text|json|sarif   how to report (default text)
-      --fail-on weakening|breaking  also exit 1 for these (default: only what is flagged)
+      --fail-on weakening|breaking  also exit 1 for these (default: only what is flagged); `weakening`
+                                 includes unclassified changes, which may hide a weakening
       --code, --no-code          flag against the code (default: on when HEAD is a rev)
   assay draft --from-code DIR    write a first spec for the Rust crate in DIR, from its public items and
                                  the code facts: no rules or effects claimed, what the code does as comments

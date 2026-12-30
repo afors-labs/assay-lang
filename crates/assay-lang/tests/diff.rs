@@ -28,11 +28,17 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// A repository with `v1` and `v2`: each a full set of `(path, text)` files.
 fn fixture(name: &str, v1: &[(&str, &str)], v2: &[(&str, &str)]) -> PathBuf {
+    fixture_of(name, &[v1, v2])
+}
+
+/// A repository with one commit per version, tagged `v1`, `v2`, ...
+fn fixture_of(name: &str, versions: &[&[(&str, &str)]]) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("diff").join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     git(&dir, &["init", "-q", "-b", "main"]);
-    for (tag, files) in [("v1", v1), ("v2", v2)] {
+    for (i, files) in versions.iter().enumerate() {
+        let tag = format!("v{}", i + 1);
         let _ = Command::new("git").args(["rm", "-rq", "--ignore-unmatch", "."]).current_dir(&dir).output();
         for (p, t) in files.iter() {
             let f = dir.join(p);
@@ -40,8 +46,8 @@ fn fixture(name: &str, v1: &[(&str, &str)], v2: &[(&str, &str)]) -> PathBuf {
             std::fs::write(f, t).unwrap();
         }
         git(&dir, &["add", "-A"]);
-        git(&dir, &["commit", "-q", "-m", tag]);
-        git(&dir, &["tag", tag]);
+        git(&dir, &["commit", "-q", "-m", &tag]);
+        git(&dir, &["tag", &tag]);
     }
     dir
 }
@@ -354,7 +360,7 @@ fn paths_limit_the_files_and_a_bad_rev_is_refused() {
 fn text_has_a_line_per_entry() {
     let o = assay(&classes("text_has"), &["diff", "v1", "v2"]);
     let text = String::from_utf8_lossy(&o.stdout);
-    assert!(text.contains("weakening    effects Meter_effects") || text.contains("weakening"), "{text}");
+    assert!(text.contains("weakening     effects Meter_effects: effects none → net"), "{text}");
     assert!(text.contains("D001 flagged"), "{text}");
     assert!(text.contains("changes:"), "{text}");
     assert_eq!(o.status.code(), Some(1));
@@ -376,4 +382,310 @@ fn golden_json_and_sarif() {
     assert_eq!(flagged["level"], "error");
     golden("diff.sarif.json", &sarif);
     assert_eq!(o.status.code(), Some(1));
+}
+
+// ---------------------------------------------------------------- the review's fixes (PR #14)
+
+/// One spec file, two versions; the changes between them.
+fn spec_diff(name: &str, a: &str, b: &str, args: &[&str]) -> (Value, Option<i32>) {
+    let dir = fixture(name, &[("demo.assay", a)], &[("demo.assay", b)]);
+    let mut v = vec!["v1", "v2"];
+    v.extend(args);
+    json(&dir, &v)
+}
+
+const PRE: &str = "package demo\n\ninterface P {\n    fn price(n: u32) -> u32\n}\ncomponent C { provides P }\ncomponent D { provides P }\n";
+
+fn ranges(narrow: &str, wide: &str, mixed: &str) -> String {
+    format!(
+        "{PRE}
+record Fa {{ a: u32 @range({narrow}) }}
+record Fb {{ a: u32 @range({wide}) }}
+record Fc {{ a: u32 @range({mixed}) }}
+laws for p: P, n: u32 @range({narrow}) {{
+    la: p.price(n) >= 0
+}}
+laws for p: P, n: u32 @range({wide}) {{
+    lb: p.price(n) >= 0
+}}
+laws for p: P, n: u32 @range({mixed}) {{
+    lc: p.price(n) >= 0
+}}
+"
+    )
+}
+
+#[test]
+fn a_narrower_binder_range_weakens_and_a_narrower_field_range_strengthens() {
+    let a = ranges("0..=100", "0..=100", "0..=100");
+    let b = ranges("0..=10", "0..=1000", "10..=200");
+    let (doc, _) = spec_diff("range_dirs", &a, &b, &["--no-code"]);
+    // A law binder draws the cases: fewer cases is a weaker promise.
+    assert_eq!(class(&doc, "demo::la"), "weakening", "{}", change(&doc, "demo::la"));
+    assert_eq!(class(&doc, "demo::lb"), "strengthening");
+    assert_eq!(class(&doc, "demo::lc"), "weakening", "narrower at one end: {}", change(&doc, "demo::lc"));
+    // A record field's range is a promise about the data: narrower is stronger.
+    assert_eq!(class(&doc, "demo::Fa"), "strengthening");
+    assert_eq!(class(&doc, "demo::Fb"), "weakening");
+    // Wider at one end and narrower at the other admits something new: weakening, not unclassified.
+    assert_eq!(class(&doc, "demo::Fc"), "weakening", "{}", change(&doc, "demo::Fc"));
+    assert!(change(&doc, "demo::Fc")["why"].as_str().unwrap().contains("wider at one end"));
+}
+
+#[test]
+fn laws_except_dropped_or_added_back() {
+    let spec = |ex: &str| format!("{PRE}\nlaws for p: P{ex}, n: u32 {{\n    l: p.price(n) >= 0\n}}\n");
+    let (doc, _) = spec_diff("except_add", &spec(""), &spec(" except { D }"), &["--no-code"]);
+    assert_eq!(class(&doc, "demo::l"), "weakening", "{}", change(&doc, "demo::l"));
+    let (doc, _) = spec_diff("except_rm", &spec(" except { D }"), &spec(""), &["--no-code"]);
+    assert_eq!(class(&doc, "demo::l"), "strengthening", "{}", change(&doc, "demo::l"));
+    // One provider dropped and another added back is the worst of the two: weakening.
+    let (doc, _) = spec_diff("except_swap", &spec(" except { D }"), &spec(" except { C }"), &["--no-code"]);
+    assert_eq!(class(&doc, "demo::l"), "weakening", "{}", change(&doc, "demo::l"));
+}
+
+#[test]
+fn tol_is_compared_by_mode_and_a_mixed_change_is_its_worst_part() {
+    let spec = |tols: [&str; 6]| {
+        let mut s = format!("{PRE}\nlaws for p: P, n: u32 {{\n");
+        for (i, t) in tols.iter().enumerate() {
+            let tol = if t.is_empty() { String::new() } else { format!(" tol {t}") };
+            s += &format!("    t{i}: p.price(n) >= 0{tol}\n");
+        }
+        s + "}\n"
+    };
+    let a = spec(["", "abs(1e-6)", "rel(1e-9), abs(1e-12)", "rel(1e-9)", "rel(1e-9), abs(1e-6)", "abs(1e-6)"]);
+    let b = spec([
+        "abs(1e-3)",
+        "",
+        "abs(1e-12), rel(1e-9)",
+        "rel(1e-9), abs(1)",
+        "rel(1e-12), abs(1e-3)",
+        "abs(1e-6), rel(1e-9)",
+    ]);
+    let (doc, _) = spec_diff("tol_modes", &a, &b, &["--no-code"]);
+    assert_eq!(class(&doc, "demo::t0"), "weakening", "`tol` added: {}", change(&doc, "demo::t0"));
+    assert_eq!(class(&doc, "demo::t1"), "strengthening", "`tol` removed");
+    let all = doc["changes"].as_array().unwrap();
+    assert!(all.iter().all(|c| c["entry"] != "demo::t2"), "a reordered disjunction is not a change: {all:?}");
+    assert_eq!(class(&doc, "demo::t3"), "weakening", "a whole mode added");
+    assert_eq!(class(&doc, "demo::t4"), "weakening", "tighter in one mode, wider in another");
+    assert_eq!(class(&doc, "demo::t5"), "weakening", "a mode added to abs");
+}
+
+#[test]
+fn effects_and_except_changed_both_ways_are_weakening() {
+    let a = "package demo\ncomponent C { effects fs.read }\nrules {\n    r: never_uses(C, C) except { C::a }\n}\n";
+    let b = "package demo\ncomponent C { effects net }\nrules {\n    r: never_uses(C, C) except { C::b }\n}\n";
+    let (doc, _) = spec_diff("both_ways", a, b, &["--no-code"]);
+    assert_eq!(class(&doc, "C_effects"), "weakening", "{}", change(&doc, "C_effects"));
+    assert_eq!(class(&doc, "r"), "weakening", "{}", change(&doc, "r"));
+}
+
+#[test]
+fn an_optional_field_made_required_is_breaking() {
+    let (doc, _) =
+        spec_diff("opt_req", "package demo\nrecord O { a: Option<u32> }\n", "package demo\nrecord O { a: u32 }\n", &[]);
+    assert_eq!(class(&doc, "demo::O"), "breaking");
+}
+
+const STORE: &str = "store db: postgres {\n    frame orders { id: id @key, n: u32 }\n}\n";
+
+#[test]
+fn stores_machines_grain_and_bind_changes_are_never_neutral() {
+    let a = format!(
+        "package demo\nenum S {{ A, B, C }}\n{STORE}machine S for db.orders.n {{\n    A -> B | C\n}}\nframe F @grain(id) {{ id: id, x: u32 }}\n{BIND}"
+    );
+    let b = format!(
+        "package demo\nenum S {{ A, B, C }}\nstore db: postgres {{\n    frame orders {{ id: id @key, n: u64 }}\n}}\nmachine S for db.orders.n {{\n    A -> B\n}}\nframe F @grain(x) {{ id: id, x: u32 }}\n{}",
+        BIND.replace("demo::Meter", "demo::Other")
+    );
+    let (doc, code) = spec_diff("opaque", &a, &b, &["--no-code"]);
+    for (e, kind) in [("demo::db", "store"), ("demo::S", "machine"), ("demo::F", "frame"), ("demo::Meter", "bind")] {
+        let c = change(&doc, e);
+        assert_eq!(c["class"], "unclassified", "{e}: {c}");
+        assert_eq!(c["kind"], kind, "{e}");
+    }
+    let all = doc["changes"].as_array().unwrap();
+    assert!(all.iter().all(|c| c["class"] != "neutral"), "{all:?}");
+    // The plain run says so, and exits 0; `--fail-on weakening` fails closed.
+    assert_eq!(code, Some(0));
+    let dir = fixture("opaque_fail", &[("demo.assay", &a)], &[("demo.assay", &b)]);
+    assert_eq!(json(&dir, &["v1", "v2", "--fail-on", "weakening"]).1, Some(1));
+    assert_eq!(json(&dir, &["v1", "v2", "--fail-on", "breaking"]).1, Some(0));
+    let o = assay(&dir, &["diff", "v1", "v2"]);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("may hide a weakening"));
+    let findings = json(&dir, &["v1", "v2"]).0["findings"].clone();
+    assert!(findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["code"] == "D004" && f["message"].as_str().unwrap().contains("may hide a weakening")));
+}
+
+#[test]
+fn a_file_with_only_a_token_level_change_outside_the_entries_is_unclassified() {
+    // `@grain` changes inside a file where nothing else is indexed as changed.
+    let a = "package demo\nframe F @grain(id) { id: id, x: u32 }\n";
+    let b = "package demo\nframe F @grain(x) { id: id, x: u32 }\n";
+    let (doc, _) = spec_diff("grain_only", a, b, &[]);
+    assert_eq!(class(&doc, "demo::F"), "unclassified");
+}
+
+#[test]
+fn a_rename_moves_only_its_own_effects_lines() {
+    let spec = |n: &str, rule: &str| {
+        format!(
+            "package demo\ncomponent {n} {{ effects none }}\ncomponent Other {{}}\nrules {{\n    {rule}: never_uses(Other, Other)\n}}\nbind demo = rust(\"code\") {{\n    {n} = type(\"demo::Thing\")\n}}\n"
+        )
+    };
+    let dir = fixture(
+        "rename_effects",
+        &[("demo.assay", &spec("Price", "Price_rounding"))],
+        &[("demo.assay", &spec("Cost", "Price_rounding"))],
+    );
+    let (doc, code) = json(&dir, &["v1", "v2", "--fail-on", "weakening"]);
+    assert_eq!(doc["changes"].as_array().unwrap().len(), 1, "only the rename: {doc}");
+    assert_eq!(class(&doc, "demo::Cost"), "neutral");
+    assert_eq!(code, Some(0), "no false weakening, no false D001");
+}
+
+#[test]
+fn packages_do_not_hide_each_other() {
+    let a = |eff: &str| format!("package one\ncomponent Store {{ effects {eff} }}\n");
+    let two = |eff: &str| format!("package two\ncomponent Store {{ effects {eff} }}\n");
+    let dir = fixture(
+        "two_packages",
+        &[("one.assay", &a("none")), ("two.assay", &two("none"))],
+        &[("one.assay", &a("net")), ("two.assay", &two("net"))],
+    );
+    let (doc, _) = json(&dir, &["v1", "v2", "--no-code"]);
+    let weak: Vec<_> = doc["changes"].as_array().unwrap().iter().filter(|c| c["class"] == "weakening").collect();
+    assert_eq!(weak.len(), 2, "one weakening per package: {doc}");
+}
+
+#[test]
+fn the_flag_follows_each_packages_own_bind() {
+    // Both packages have a `Store`; only package `one`'s code changed.
+    let spec = |pkg: &str, eff: &str, root: &str| {
+        format!(
+            "package {pkg}\ncomponent Store {{ effects {eff} }}\nbind {pkg} = rust(\"{root}\") {{\n    Store = type(\"{pkg}::Store\")\n}}\n"
+        )
+    };
+    let dir = fixture_of(
+        "two_binds",
+        &[
+            &[
+                ("one.assay", &spec("one", "none", "c1")),
+                ("two.assay", &spec("two", "none", "c2")),
+                ("c1/src/lib.rs", "pub struct Store;\n"),
+                ("c2/src/lib.rs", "pub struct Store;\n"),
+            ],
+            &[
+                ("one.assay", &spec("one", "net", "c1")),
+                ("two.assay", &spec("two", "net", "c2")),
+                ("c1/src/lib.rs", "pub struct Store; // changed\n"),
+                ("c2/src/lib.rs", "pub struct Store;\n"),
+            ],
+        ],
+    );
+    let (doc, _) = json(&dir, &["v1", "v2"]);
+    let codes: Vec<(String, Vec<String>)> = doc["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["kind"] == "effects")
+        .map(|c| {
+            (
+                c["file"].as_str().unwrap().to_string(),
+                c["code"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect(),
+            )
+        })
+        .collect();
+    assert!(codes.contains(&("one.assay".into(), vec!["c1/src/lib.rs".into()])), "{codes:?}");
+    assert!(codes.contains(&("two.assay".into(), vec![])), "{codes:?}");
+}
+
+#[test]
+fn the_flag_looks_through_file_and_module_binds_and_across_commits() {
+    let spec = |eff: &str| {
+        format!(
+            "package demo\ncomponent A {{ effects {eff} }}\ncomponent B {{ effects {eff} }}\nbind demo = rust(\"code\") {{\n    A = file(\"src/a.rs\")\n    B = module(\"demo::bmod\")\n}}\n"
+        )
+    };
+    // v1 -> v2 weakens the spec; v2 -> v3 changes the code: the flag looks at `v1..v3`.
+    let dir = fixture_of(
+        "flag_commits",
+        &[
+            &[("demo.assay", &spec("none")), ("code/src/a.rs", "//1\n"), ("code/src/bmod.rs", "//1\n")],
+            &[("demo.assay", &spec("net")), ("code/src/a.rs", "//1\n"), ("code/src/bmod.rs", "//1\n")],
+            &[("demo.assay", &spec("net")), ("code/src/a.rs", "//2\n"), ("code/src/bmod.rs", "//2\n")],
+        ],
+    );
+    let (doc, code) = json(&dir, &["v1", "v3"]);
+    assert_eq!(change(&doc, "A_effects")["code"], serde_json::json!(["code/src/a.rs"]));
+    assert_eq!(change(&doc, "B_effects")["code"], serde_json::json!(["code/src/bmod.rs"]));
+    assert_eq!(code, Some(1));
+    // Spec weakened, code not changed in `v1..v2`: not flagged.
+    let (doc, code) = json(&dir, &["v1", "v2"]);
+    assert_eq!(change(&doc, "A_effects")["flagged"], false);
+    assert_eq!(code, Some(0));
+}
+
+#[test]
+fn fail_on_breaking_does_not_fail_a_weakening_only_diff() {
+    let a = "package demo\ncomponent C { effects none }\n";
+    let b = "package demo\ncomponent C { effects net }\n";
+    let (_, code) = spec_diff("breaking_only", a, b, &["--fail-on", "breaking"]);
+    assert_eq!(code, Some(0));
+    let (_, code) = spec_diff("breaking_only2", a, b, &["--fail-on", "weakening"]);
+    assert_eq!(code, Some(1));
+}
+
+#[test]
+fn a_removed_entry_is_marked_as_a_base_line() {
+    let (doc, _) = spec_diff(
+        "removed_side",
+        "package demo\ncomponent A {}\ncomponent B {}\n",
+        "package demo\ncomponent A {}\n",
+        &[],
+    );
+    assert_eq!(change(&doc, "demo::B")["side"], "base");
+    assert_eq!(change(&doc, "demo::B")["class"], "breaking");
+    let f = doc["findings"].as_array().unwrap().iter().find(|f| f["code"] == "D003").unwrap();
+    assert!(f["message"].as_str().unwrap().contains("in BASE at line 3"), "{f}");
+    assert_eq!(f["line"], 1);
+}
+
+#[test]
+fn an_ambiguous_head_is_refused_and_after_dashes_it_is_a_path() {
+    let dir = classes("ambiguo");
+    std::fs::create_dir_all(dir.join("v2")).unwrap();
+    let o = assay(&dir, &["diff", "v1", "v2"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("both a rev and a path"));
+    let o = assay(&dir, &["diff", "v1", "--", "v2"]);
+    assert!(o.status.code() != Some(2), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_working_tree_skips_symlinks_and_ignored_files_and_sees_untracked_code() {
+    let dir = classes("worktree");
+    git(&dir, &["checkout", "-q", "v1"]);
+    // An ignored spec file, a symlink to a spec outside the repo and a symlink loop.
+    std::fs::write(dir.join(".gitignore"), "ignored.assay\n").unwrap();
+    std::fs::write(dir.join("ignored.assay"), "package gen\ncomponent G {}\n").unwrap();
+    let outside = Path::new(env!("CARGO_TARGET_TMPDIR")).join("diff").join("outside.assay");
+    std::fs::write(&outside, "package out\ncomponent O {}\n").unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("link.assay")).unwrap();
+    std::os::unix::fs::symlink(".", dir.join("loop")).unwrap();
+    let (doc, _) = json(&dir, &["v1"]);
+    let text = doc.to_string();
+    assert!(!text.contains("gen::G") && !text.contains("out::O"), "{text}");
+    // Untracked code that a weakened entry governs is a changed file.
+    std::fs::write(dir.join("demo.assay"), format!("{V2}\n{BIND}")).unwrap();
+    std::fs::write(dir.join("code/src/lib.rs"), "pub struct Meter;\n// changed\n").unwrap();
+    let (doc, _) = json(&dir, &["v1", "--code"]);
+    assert_eq!(change(&doc, "Meter_effects")["code"], serde_json::json!(["code/src/lib.rs"]));
 }

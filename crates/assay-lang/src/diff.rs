@@ -11,10 +11,12 @@
 //! working tree gives it and never runs code from them. Output names relative paths only.
 
 use super::*;
-use assay_check::binding::bindings;
+use assay_check::binding::{bindings, Binding};
 use assay_check::Analysis;
 use assay_facts::rules::Detail;
+use assay_syntax::ast::ItemKind;
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 
@@ -51,6 +53,8 @@ struct Entry {
     value: Value,
     path: PathBuf,
     line: usize,
+    /// The package the entry is in (its subjects are looked up in that package's `bind` blocks).
+    pkg: String,
     /// The spec items whose code this entry governs (short names).
     subjects: Vec<String>,
 }
@@ -63,6 +67,9 @@ struct Side {
     rev: Option<String>,
     root: PathBuf,
     entries: BTreeMap<String, Entry>,
+    binds: Vec<Binding>,
+    /// File texts already read (each is a `git show`).
+    cache: RefCell<BTreeMap<String, Option<String>>>,
 }
 
 struct Change {
@@ -72,7 +79,9 @@ struct Change {
     why: String,
     path: PathBuf,
     line: usize,
-    /// The governed code that changed with a weakening or breaking entry.
+    /// The entry was removed: `path` and `line` are where it was in BASE.
+    in_base: bool,
+    /// The governed code that changed with a weakening, breaking or unclassified entry.
     code: Vec<String>,
 }
 
@@ -95,31 +104,27 @@ fn is_rev(root: &Path, rev: &str) -> bool {
     !rev.starts_with('-') && git(root, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]).is_ok()
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut BTreeSet<String>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        let p = e.path();
-        if p.is_dir() {
-            if name.starts_with('.') || matches!(name.as_str(), "target" | "node_modules") {
-                continue;
-            }
-            walk(root, &p, out);
-        } else if let Ok(r) = p.strip_prefix(root) {
-            out.insert(r.to_string_lossy().replace('\\', "/"));
-        }
-    }
-}
-
 impl Side {
     fn read(&self, path: &str) -> Option<String> {
-        match &self.rev {
-            Some(rev) => {
-                let bytes = git(&self.root, &["show", &format!("{rev}:{path}")]).ok()?;
-                String::from_utf8(bytes).ok()
-            }
-            None => std::fs::read_to_string(self.root.join(path)).ok(),
+        if let Some(t) = self.cache.borrow().get(path) {
+            return t.clone();
         }
+        let text = match &self.rev {
+            Some(rev) => {
+                let bytes = git(&self.root, &["show", &format!("{rev}:{path}")]).ok();
+                bytes.and_then(|b| String::from_utf8(b).ok())
+            }
+            // A symlink is never followed: it could point outside the repository.
+            None => {
+                let full = self.root.join(path);
+                match std::fs::symlink_metadata(&full) {
+                    Ok(m) if m.file_type().is_file() => std::fs::read_to_string(full).ok(),
+                    _ => None,
+                }
+            }
+        };
+        self.cache.borrow_mut().insert(path.to_string(), text.clone());
+        text
     }
 
     fn open(root: &Path, rev: Option<&str>, filters: &[String]) -> Result<Side, String> {
@@ -131,7 +136,13 @@ impl Side {
                     all.insert(String::from_utf8_lossy(p).to_string());
                 }
             }
-            None => walk(root, root, &mut all),
+            // The working tree is what git tracks plus what it doesn't ignore.
+            None => {
+                let out = git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
+                for p in out.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+                    all.insert(String::from_utf8_lossy(p).to_string());
+                }
+            }
         }
         let mut side = Side {
             an: Analysis::new(),
@@ -140,6 +151,8 @@ impl Side {
             rev: rev.map(str::to_string),
             root: root.to_path_buf(),
             entries: BTreeMap::new(),
+            binds: Vec::new(),
+            cache: RefCell::new(BTreeMap::new()),
         };
         let wanted: Vec<String> = side
             .all
@@ -165,8 +178,7 @@ impl Side {
         let rules = assay_facts::rules::read(&self.an, &files, None);
         let mut entries = BTreeMap::new();
         for c in &module.checks {
-            let q =
-                if c.origin.package.is_empty() { c.name.clone() } else { format!("{}::{}", c.origin.package, c.name) };
+            let q = qualified(&c.origin.package, &c.name);
             let mut v = serde_json::to_value(c).unwrap_or(Value::Null);
             if let Some(o) = v.as_object_mut() {
                 o.remove("origin");
@@ -185,15 +197,36 @@ impl Side {
                     }
                 }
             }
-            let found = self.an.file_ids().into_iter().find(|f| {
-                let fd = self.an.file(*f);
-                fd.package == c.origin.package
-                    && fd.path.file_name().is_some_and(|n| n.to_string_lossy() == c.origin.file)
-            });
+            // Files can share a name inside one package: the one whose line names the check.
+            let mut found = None;
+            for f in files.iter().copied() {
+                let fd = self.an.file(f);
+                if fd.package != c.origin.package
+                    || !fd.path.file_name().is_some_and(|n| n.to_string_lossy() == c.origin.file)
+                {
+                    continue;
+                }
+                let names_it =
+                    fd.text.lines().nth(c.origin.line.saturating_sub(1)).is_some_and(|l| has_word(l, &c.name));
+                if found.is_none() || names_it {
+                    found = Some(f);
+                }
+                if names_it {
+                    break;
+                }
+            }
             let path = found.map(|f| self.an.file(f).path.clone()).unwrap_or_default();
             entries.insert(
                 format!("check:{q}"),
-                Entry { kind: "check".into(), name: q, value: v, path, line: c.origin.line, subjects },
+                Entry {
+                    kind: "check".into(),
+                    name: q,
+                    value: v,
+                    path,
+                    line: c.origin.line,
+                    pkg: c.origin.package.clone(),
+                    subjects,
+                },
             );
         }
         for t in &module.types {
@@ -206,6 +239,7 @@ impl Side {
                     value: serde_json::to_value(t).unwrap_or(Value::Null),
                     path,
                     line,
+                    pkg: package_of(&t.name),
                     subjects: vec![assay_ir::short(&t.name).to_string()],
                 },
             );
@@ -220,11 +254,65 @@ impl Side {
                     value: serde_json::to_value(i).unwrap_or(Value::Null),
                     path,
                     line,
+                    pkg: package_of(&i.name),
                     subjects: vec![assay_ir::short(&i.name).to_string()],
                 },
             );
         }
+        // Stores, machines, frames (with their `@grain`) and `bind` entries aren't classified in
+        // slice 1; they are entries so that a change to one is reported `unclassified`.
+        for f in files.iter().copied() {
+            let fd = self.an.file(f);
+            for item in &fd.parse.file.items {
+                let (kind, name) = match &item.kind {
+                    ItemKind::Store { name, .. } => ("store", name),
+                    ItemKind::Frame(fr) => ("frame", &fr.name),
+                    ItemKind::Machine { name, .. } => ("machine", name),
+                    _ => continue,
+                };
+                let name = qualified(&fd.package, &name.text);
+                let (line, _) = fd.human(item.span.start as usize);
+                entries.insert(
+                    format!("{kind}:{name}"),
+                    Entry {
+                        kind: kind.into(),
+                        name,
+                        value: Value::String(significant(&fd.text[item.span.start as usize..item.span.end as usize])),
+                        path: fd.path.clone(),
+                        line,
+                        pkg: fd.package.clone(),
+                        subjects: Vec::new(),
+                    },
+                );
+            }
+        }
+        self.binds = bindings(&self.an);
+        for b in &self.binds {
+            let fd = self.an.file(b.item.file);
+            for e in &b.entries {
+                let name = qualified(&b.package, &e.name);
+                let (line, _) = fd.human(e.span.start as usize);
+                entries.insert(
+                    format!("bind:{name}"),
+                    Entry {
+                        kind: "bind".into(),
+                        name,
+                        value: json!({"lang": b.lang, "root": b.root, "kind": e.kind, "arg": e.arg}),
+                        path: fd.path.clone(),
+                        line,
+                        pkg: b.package.clone(),
+                        subjects: Vec::new(),
+                    },
+                );
+            }
+        }
         for r in rules.entry_views() {
+            let pkg = files
+                .iter()
+                .map(|f| self.an.file(*f))
+                .find(|fd| fd.path == r.at.path)
+                .map(|fd| fd.package.clone())
+                .unwrap_or_default();
             let (kind, value, subjects) = match &r.detail {
                 Detail::Effects { item, op, none, allowed } => {
                     ("effects", json!({"item": item, "op": op, "none": none, "allowed": allowed}), vec![item.clone()])
@@ -236,13 +324,14 @@ impl Side {
                 ),
             };
             entries.insert(
-                format!("rule:{}", r.name),
+                format!("rule:{}", qualified(&pkg, &r.name)),
                 Entry {
                     kind: kind.into(),
                     name: r.name.clone(),
                     value,
                     path: r.at.path.clone(),
                     line: r.at.line,
+                    pkg,
                     subjects,
                 },
             );
@@ -250,9 +339,13 @@ impl Side {
         self.entries = entries;
     }
 
-    /// The code a bound item names: `(project root, kind, argument)` of its `bind` entry.
-    fn binding_of(&self, item: &str) -> Option<(String, String, String)> {
-        for b in bindings(&self.an) {
+    /// The code a bound item of package `pkg` names: `(project root, kind, argument)` of its
+    /// `bind` entry. Only a `bind` block of that package (or one above it) counts.
+    fn binding_of(&self, item: &str, pkg: &str) -> Option<(String, String, String)> {
+        for b in &self.binds {
+            if !(b.package == pkg || pkg.strip_prefix(b.package.as_str()).is_some_and(|r| r.starts_with("::"))) {
+                continue;
+            }
             let Some(e) = b.entry(item) else { continue };
             let Some(arg) = e.arg.clone() else { continue };
             let file = self.an.file(b.item.file).path.to_string_lossy().replace('\\', "/");
@@ -273,6 +366,38 @@ impl Side {
     }
 }
 
+fn qualified(pkg: &str, name: &str) -> String {
+    if pkg.is_empty() {
+        name.to_string()
+    } else {
+        format!("{pkg}::{name}")
+    }
+}
+
+fn package_of(qualified: &str) -> String {
+    qualified.rsplit_once("::").map(|(p, _)| p.to_string()).unwrap_or_default()
+}
+
+/// The tokens of `text` without spaces, comments and blank lines, so two texts that differ only
+/// in how they read have the same signature.
+fn significant(text: &str) -> String {
+    use assay_syntax::{lexer::lex, T};
+    let mut out = String::new();
+    let mut newline = false;
+    for t in lex(text) {
+        match t.kind {
+            T::Comment | T::DocComment => {}
+            T::Newline => newline = !out.is_empty(),
+            _ => {
+                out.push(if newline { '\n' } else { ' ' });
+                newline = false;
+                out.push_str(&text[t.span.start as usize..t.span.end as usize]);
+            }
+        }
+    }
+    out
+}
+
 fn has_word(text: &str, w: &str) -> bool {
     let ident = |c: char| c.is_alphanumeric() || c == '_';
     text.match_indices(w).any(|(i, _)| {
@@ -281,10 +406,10 @@ fn has_word(text: &str, w: &str) -> bool {
 }
 
 /// The changed files that are the code of `item`, through `bind`.
-fn governed(item: &str, sides: [&Side; 2], changed: &[String]) -> Vec<String> {
+fn governed(item: &str, pkg: &str, sides: [&Side; 2], changed: &[String]) -> Vec<String> {
     let mut out = BTreeSet::new();
     for side in sides {
-        let Some((root, kind, arg)) = side.binding_of(item) else { continue };
+        let Some((root, kind, arg)) = side.binding_of(item, pkg) else { continue };
         let root = root.trim_matches('/').trim_start_matches("./").to_string();
         let prefix = if root.is_empty() { String::new() } else { format!("{root}/") };
         let segs: Vec<&str> = arg.split("::").collect();
@@ -337,51 +462,63 @@ fn within(x: (f64, f64, bool), y: (f64, f64, bool)) -> bool {
     x.0 >= y.0 && (x.1 < y.1 || (x.1 == y.1 && (!x.2 || y.2)))
 }
 
-fn range_part(a: &Value, b: &Value, what: &str) -> Part {
+/// A range that changed. A record field's narrower range is a stronger promise about the data.
+/// A law binder's narrower range draws fewer cases, so the law is promised over less: weaker.
+/// A range that moved both ways is classed by its worst end: some end admits more (or checks
+/// less), so it weakens.
+fn range_part(a: &Value, b: &Value, what: &str, binder: bool) -> Part {
     let (Some(x), Some(y)) = (bounds(a), bounds(b)) else {
         return (Class::Unclassified, format!("{what} changed, with bounds that aren't plain numbers"));
     };
-    if within(y, x) {
-        (Class::Strengthening, format!("{what} narrower"))
-    } else if within(x, y) {
-        (Class::Weakening, format!("{what} wider"))
-    } else {
-        (Class::Unclassified, format!("{what} moved without being narrower or wider"))
+    if x == y {
+        return (Class::Neutral, format!("{what} rewritten, with the same bounds"));
+    }
+    let narrower = within(y, x);
+    let wider = within(x, y);
+    match (narrower, wider, binder) {
+        (true, _, false) => (Class::Strengthening, format!("{what} narrower")),
+        (_, true, false) => (Class::Weakening, format!("{what} wider")),
+        (true, _, true) => (Class::Weakening, format!("{what} narrower: the law is checked over fewer inputs")),
+        (_, true, true) => (Class::Strengthening, format!("{what} wider: the law is checked over more inputs")),
+        _ => (Class::Weakening, format!("{what} moved: wider at one end, narrower at the other")),
     }
 }
 
-fn tol_part(a: &Value, b: &Value) -> Part {
-    let (Some(x), Some(y)) = (a.as_array(), b.as_array()) else {
-        return (Class::Unclassified, "`tol` added or removed".into());
+/// `tol` as `mode → value` (`exact` is 0, the tightest), or `None` where a value isn't a number.
+fn tol_modes(v: &Value) -> Option<BTreeMap<String, Option<f64>>> {
+    let mut out = BTreeMap::new();
+    for p in v.as_array()? {
+        let mode = p["mode"].as_str().unwrap_or("").to_string();
+        let n = if mode == "exact" { Some(0.0) } else { num(&p["value"]) };
+        out.insert(mode, n);
+    }
+    Some(out)
+}
+
+/// `tol` is a disjunction (§8.2): a result passes if any mode passes. So the modes are compared
+/// by name, not by position. No `tol` compares exactly, so adding one loosens.
+fn tol_parts(a: &Value, b: &Value) -> Vec<Part> {
+    let (x, y) = (tol_modes(a).filter(|m| !m.is_empty()), tol_modes(b).filter(|m| !m.is_empty()));
+    let (x, y) = match (x, y) {
+        (None, None) => return Vec::new(),
+        (None, Some(_)) => return vec![(Class::Weakening, "`tol` added: no `tol` compares exactly".into())],
+        (Some(_), None) => return vec![(Class::Strengthening, "`tol` removed: it now compares exactly".into())],
+        (Some(x), Some(y)) => (x, y),
     };
-    if x.len() != y.len() {
-        return (Class::Unclassified, "`tol` has a different number of parts".into());
-    }
-    let (mut tighter, mut looser) = (false, false);
-    for (p, q) in x.iter().zip(y) {
-        if p == q {
-            continue;
-        }
-        let (mp, mq) = (p["mode"].as_str().unwrap_or(""), q["mode"].as_str().unwrap_or(""));
-        if mp == mq && mp != "exact" {
-            match (num(&p["value"]), num(&q["value"])) {
-                (Some(m), Some(n)) if n < m => tighter = true,
-                (Some(m), Some(n)) if n > m => looser = true,
-                _ => return (Class::Unclassified, "`tol` value isn't a plain number".into()),
-            }
-        } else if mq == "exact" {
-            tighter = true;
-        } else if mp == "exact" {
-            looser = true;
-        } else {
-            return (Class::Unclassified, format!("`tol` mode changed from {mp} to {mq}"));
+    let mut out = Vec::new();
+    for (m, v) in &y {
+        match (x.get(m), v) {
+            (None, _) => out.push((Class::Weakening, format!("`tol` mode `{m}` added"))),
+            (Some(Some(o)), Some(n)) if n < o => out.push((Class::Strengthening, format!("`tol` {m} tighter"))),
+            (Some(Some(o)), Some(n)) if n > o => out.push((Class::Weakening, format!("`tol` {m} wider"))),
+            (Some(Some(o)), Some(n)) if n == o => {}
+            _ => out.push((Class::Unclassified, format!("`tol` {m} value isn't a plain number"))),
         }
     }
-    match (tighter, looser) {
-        (true, false) => (Class::Strengthening, "`tol` tighter".into()),
-        (false, true) => (Class::Weakening, "`tol` wider".into()),
-        _ => (Class::Unclassified, "`tol` tighter in one part and wider in another".into()),
+    for m in x.keys().filter(|m| !y.contains_key(*m)) {
+        out.push((Class::Strengthening, format!("`tol` mode `{m}` removed")));
     }
+    out
 }
 
 fn strings(v: &Value) -> BTreeSet<String> {
@@ -409,7 +546,7 @@ fn keys_differing(a: &Value, b: &Value, skip: &[&str]) -> Vec<String> {
 fn check_parts(a: &Value, b: &Value) -> Vec<Part> {
     let mut out = Vec::new();
     if a["tol"] != b["tol"] {
-        out.push(tol_part(&a["tol"], &b["tol"]));
+        out.extend(tol_parts(&a["tol"], &b["tol"]));
     }
     if a["binders"] != b["binders"] {
         let (x, y) = (a["binders"].as_array(), b["binders"].as_array());
@@ -424,7 +561,12 @@ fn check_parts(a: &Value, b: &Value) -> Vec<Part> {
                         out.push((Class::Unclassified, format!("binder `{n}` changed shape")));
                     } else if p["kind"] == "gen" {
                         if without(&p["ty"], "range") == without(&q["ty"], "range") {
-                            out.push(range_part(&p["ty"]["range"], &q["ty"]["range"], &format!("range of `{n}`")));
+                            out.push(range_part(
+                                &p["ty"]["range"],
+                                &q["ty"]["range"],
+                                &format!("range of `{n}`"),
+                                true,
+                            ));
                         } else {
                             out.push((Class::Unclassified, format!("type of `{n}` changed")));
                         }
@@ -447,7 +589,15 @@ fn check_parts(a: &Value, b: &Value) -> Vec<Part> {
                                     list(came)
                                 ),
                             )),
-                            _ => out.push((Class::Unclassified, format!("providers `{n}` checks changed both ways"))),
+                            (false, false) => out.push((
+                                Class::Weakening,
+                                format!(
+                                    "providers `{n}` checks changed both ways: no longer {}, now also {}",
+                                    list(gone),
+                                    list(came)
+                                ),
+                            )),
+                            (true, true) => {}
                         }
                     } else {
                         out.push((Class::Unclassified, format!("binder `{n}` changed")));
@@ -472,7 +622,7 @@ fn check_parts(a: &Value, b: &Value) -> Vec<Part> {
 
 fn field_part(f: &str, a: &Value, b: &Value) -> Part {
     if without(&a["ty"], "range") == without(&b["ty"], "range") {
-        range_part(&a["ty"]["range"], &b["ty"]["range"], &format!("range of field `{f}`"))
+        range_part(&a["ty"]["range"], &b["ty"]["range"], &format!("range of field `{f}`"), false)
     } else {
         (Class::Breaking, format!("type of field `{f}` changed"))
     }
@@ -578,7 +728,7 @@ fn effects_parts(a: &Value, b: &Value) -> Vec<Part> {
         (true, true) => vec![],
         (true, false) => vec![(Class::Weakening, what)],
         (false, true) => vec![(Class::Strengthening, what)],
-        _ => vec![(Class::Unclassified, format!("{what} (some allowed, some forbidden)"))],
+        _ => vec![(Class::Weakening, format!("{what} (some allowed, some forbidden: classed by the weakening)"))],
     }
 }
 
@@ -590,7 +740,10 @@ fn rule_parts(a: &Value, b: &Value) -> Vec<Part> {
     match (gone.is_empty(), came.is_empty()) {
         (true, false) => out.push((Class::Weakening, format!("`except` added: {}", list(came)))),
         (false, true) => out.push((Class::Strengthening, format!("`except` removed: {}", list(gone)))),
-        (false, false) => out.push((Class::Unclassified, "`except` changed both ways".into())),
+        (false, false) => out.push((
+            Class::Weakening,
+            format!("`except` changed both ways: added {}, removed {}", list(came), list(gone)),
+        )),
         _ => {}
     }
     let rest = keys_differing(a, b, &["except"]);
@@ -620,6 +773,11 @@ fn rename_in(v: &mut Value, from: &str, to: &str) {
     }
 }
 
+/// Kinds slice 1 doesn't classify: any change to one is `unclassified`.
+fn opaque(key: &str) -> bool {
+    ["store:", "machine:", "frame:", "bind:"].iter().any(|p| key.starts_with(p))
+}
+
 fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Change> {
     // Renames re-linked by `bind`: the old name's entry and the new one's name the same code.
     let mut base_entries: BTreeMap<String, Entry> = BTreeMap::new();
@@ -632,6 +790,7 @@ fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Chan
                 value: e.value.clone(),
                 path: e.path.clone(),
                 line: e.line,
+                pkg: e.pkg.clone(),
                 subjects: e.subjects.clone(),
             },
         );
@@ -644,13 +803,13 @@ fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Chan
     let mut taken = BTreeSet::new();
     for old in &removed {
         let o = &base.entries[old];
-        let Some((_, okind, oarg)) = base.binding_of(assay_ir::short(&o.name)) else { continue };
+        let Some((_, okind, oarg)) = base.binding_of(assay_ir::short(&o.name), &o.pkg) else { continue };
         for new in &added {
             if taken.contains(new) {
                 continue;
             }
             let n = &head.entries[new];
-            let Some((_, nkind, narg)) = head.binding_of(assay_ir::short(&n.name)) else { continue };
+            let Some((_, nkind, narg)) = head.binding_of(assay_ir::short(&n.name), &n.pkg) else { continue };
             if okind != nkind || oarg != narg {
                 continue;
             }
@@ -664,6 +823,8 @@ fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Chan
         }
     }
     let mut out = Vec::new();
+    // The `bind` entries of a re-linked rename are the link itself: they aren't changes.
+    let mut skip_head: BTreeSet<String> = BTreeSet::new();
     for (from, to, arg) in &renames {
         let old = base_entries.remove(&format!("item:{from}"));
         let h = &head.entries[&format!("item:{to}")];
@@ -672,20 +833,30 @@ fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Chan
             e.name = to.clone();
             base_entries.insert(format!("item:{to}"), e);
         }
+        base_entries.remove(&format!("bind:{from}"));
+        skip_head.insert(format!("bind:{to}"));
         for e in base_entries.values_mut() {
             rename_in(&mut e.value, from, to);
         }
-        // `Old_effects` lines follow their item.
+        // The item's own `effects` lines follow it (a user rule that happens to be named
+        // `Old_something` doesn't).
+        let (sf, st) = (assay_ir::short(from), assay_ir::short(to));
         let moved: Vec<String> = base_entries
-            .keys()
-            .filter(|k| k.starts_with(&format!("rule:{}_", assay_ir::short(from))))
-            .cloned()
+            .iter()
+            .filter(|(_, e)| e.kind == "effects" && e.pkg == h.pkg && e.value["item"] == sf)
+            .map(|(k, _)| k.clone())
             .collect();
         for k in moved {
             if let Some(mut e) = base_entries.remove(&k) {
-                let nk = k.replacen(assay_ir::short(from), assay_ir::short(to), 1);
-                e.name = nk.trim_start_matches("rule:").to_string();
-                base_entries.insert(nk, e);
+                e.name = match e.value["op"].as_str() {
+                    Some(op) => format!("{st}_{op}_effects"),
+                    None => format!("{st}_effects"),
+                };
+                e.value["item"] = Value::String(st.to_string());
+                for sub in e.subjects.iter_mut().filter(|x| *x == sf) {
+                    *sub = st.to_string();
+                }
+                base_entries.insert(format!("rule:{}", qualified(&e.pkg, &e.name)), e);
             }
         }
         out.push(Change {
@@ -695,40 +866,60 @@ fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Chan
             why: format!("renamed from `{from}`, re-linked by `bind` to `{arg}`"),
             path: h.path.clone(),
             line: h.line,
+            in_base: false,
             code: Vec::new(),
         });
     }
     let keys: BTreeSet<&String> = base_entries.keys().chain(head.entries.keys()).collect();
     for k in keys {
+        if skip_head.contains(k.as_str()) {
+            continue;
+        }
         let (a, b) = (base_entries.get(k), head.entries.get(k));
-        let (class, why, e, subjects): (Class, String, &Entry, Vec<String>) = match (a, b) {
+        let (class, why, e, subjects, in_base): (Class, String, &Entry, Vec<String>, bool) = match (a, b) {
             (Some(a), None) => {
-                let (c, w) =
-                    if k.starts_with("item:") { (Class::Breaking, "removed") } else { (Class::Weakening, "removed") };
-                (c, w.to_string(), a, a.subjects.clone())
+                let c = if opaque(k) {
+                    Class::Unclassified
+                } else if k.starts_with("item:") {
+                    Class::Breaking
+                } else {
+                    Class::Weakening
+                };
+                (c, "removed".to_string(), a, a.subjects.clone(), true)
             }
             (None, Some(b)) => {
-                let c = if k.starts_with("item:") { Class::Additive } else { Class::Strengthening };
-                (c, "added".to_string(), b, b.subjects.clone())
+                let c = if opaque(k) {
+                    Class::Unclassified
+                } else if k.starts_with("item:") {
+                    Class::Additive
+                } else {
+                    Class::Strengthening
+                };
+                (c, "added".to_string(), b, b.subjects.clone(), false)
             }
             (Some(a), Some(b)) => {
                 if a.value == b.value {
                     continue;
                 }
-                let ps = parts(&b.kind, &a.value, &b.value);
+                let ps = if opaque(k) {
+                    vec![(Class::Unclassified, format!("{} changed (not classified in slice 1)", b.kind))]
+                } else {
+                    parts(&b.kind, &a.value, &b.value)
+                };
+                // Reordered or reformatted: nothing in it changed in meaning.
                 let Some(worst) = ps.iter().map(|p| p.0).max() else { continue };
                 let why = ps.iter().map(|p| p.1.clone()).collect::<Vec<_>>().join("; ");
                 let mut s = a.subjects.clone();
                 s.extend(b.subjects.clone());
-                (worst, why, b, s)
+                (worst, why, b, s, false)
             }
             (None, None) => continue,
         };
         let mut code = Vec::new();
-        if flag && matches!(class, Class::Weakening | Class::Breaking) {
+        if flag && matches!(class, Class::Weakening | Class::Breaking | Class::Unclassified) {
             let mut set = BTreeSet::new();
             for s in subjects.iter().collect::<BTreeSet<_>>() {
-                set.extend(governed(s, [base, head], changed));
+                set.extend(governed(s, &e.pkg, [base, head], changed));
             }
             code = set.into_iter().collect();
         }
@@ -739,25 +930,33 @@ fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Chan
             why,
             path: e.path.clone(),
             line: e.line,
+            in_base,
             code,
         });
     }
-    // A file that changed only in how it reads.
+    // A file with no entry changed: either only how it reads changed, or something outside what
+    // slice 1 indexes did, which is reported rather than called formatting.
     let in_changes: BTreeSet<String> = out.iter().map(|c| c.path.to_string_lossy().to_string()).collect();
     let files: BTreeSet<&String> = base.texts.keys().chain(head.texts.keys()).collect();
     for f in files {
         if base.texts.get(f) != head.texts.get(f) && !in_changes.contains(f.as_str()) {
-            let why = match (base.texts.contains_key(f), head.texts.contains_key(f)) {
-                (true, true) => "formatting or comments only: no entry changed",
-                _ => "file added or removed: no entry changed",
+            let (class, why) = match (base.texts.get(f), head.texts.get(f)) {
+                (Some(a), Some(b)) if significant(a) == significant(b) => {
+                    (Class::Neutral, "formatting or comments only: no entry changed in meaning")
+                }
+                (Some(_), Some(_)) => {
+                    (Class::Unclassified, "changed outside what slice 1 classifies (`@grain`, `bind`, …)")
+                }
+                _ => (Class::Neutral, "file added or removed: no entry changed"),
             };
             out.push(Change {
                 entry: f.clone(),
                 kind: "file".into(),
-                class: Class::Neutral,
+                class,
                 why: why.into(),
                 path: PathBuf::from(f),
                 line: 1,
+                in_base: false,
                 code: Vec::new(),
             });
         }
@@ -814,8 +1013,17 @@ pub fn diff(args: &[String]) -> ExitCode {
         eprintln!("`{base}` isn't a git rev");
         return ExitCode::from(2);
     }
-    let head =
-        if pos.first().is_some_and(|p| is_rev(&top, p) && !Path::new(p).exists()) { Some(pos.remove(0)) } else { None };
+    // A positional that is a rev is HEAD; one that is also a path is ambiguous, as in git.
+    let head = match pos.first() {
+        Some(p) if is_rev(&top, p) => {
+            if Path::new(p).exists() {
+                eprintln!("`{p}` is both a rev and a path: put paths after `--`\n{USAGE}");
+                return ExitCode::from(2);
+            }
+            Some(pos.remove(0))
+        }
+        _ => None,
+    };
     let mut filters = Vec::new();
     for p in pos.into_iter().chain(after_dd) {
         let p = p.trim_start_matches("./").trim_end_matches('/').to_string();
@@ -846,28 +1054,39 @@ pub fn diff(args: &[String]) -> ExitCode {
         if let Some(hd) = &head {
             a.push(hd);
         }
-        match git(&top, &a) {
-            Ok(o) => {
-                o.split(|c| *c == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).to_string()).collect()
-            }
-            Err(why) => {
-                eprintln!("assay diff: {why}");
-                return ExitCode::from(2);
+        let mut list = Vec::new();
+        // A working-tree HEAD also has the files git doesn't track yet.
+        let mut runs = vec![a];
+        if head.is_none() {
+            runs.push(vec!["ls-files", "-z", "--others", "--exclude-standard"]);
+        }
+        for args in runs {
+            match git(&top, &args) {
+                Ok(o) => list.extend(
+                    o.split(|c| *c == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).to_string()),
+                ),
+                Err(why) => {
+                    eprintln!("assay diff: {why}");
+                    return ExitCode::from(2);
+                }
             }
         }
+        list
     } else {
         Vec::new()
     };
     let changes = compare(&b, &h, &changed, flag);
-    let flagged = |c: &Change| !c.code.is_empty();
+    // A flag is for what weakens or breaks; the code an unclassified entry governs is only named.
+    let flagged = |c: &Change| !c.code.is_empty() && matches!(c.class, Class::Weakening | Class::Breaking);
     let mut found = Vec::new();
     for c in &changes {
+        let at = if c.in_base { format!(" (in BASE at line {})", c.line) } else { String::new() };
         let (sev, code, msg) = if flagged(c) {
             (
                 Severity::Error,
                 "D001",
                 format!(
-                    "{} `{}` ({}) and the code it governs changed together: {}",
+                    "{} `{}` ({}){at} and the code it governs changed together: {}",
                     c.class.name(),
                     c.entry,
                     c.why,
@@ -876,13 +1095,27 @@ pub fn diff(args: &[String]) -> ExitCode {
             )
         } else {
             match c.class {
-                Class::Weakening => (Severity::Warning, "D002", format!("weakening `{}`: {}", c.entry, c.why)),
-                Class::Breaking => (Severity::Warning, "D003", format!("breaking `{}`: {}", c.entry, c.why)),
-                Class::Unclassified => (Severity::Info, "D004", format!("unclassified `{}`: {}", c.entry, c.why)),
+                Class::Weakening => (Severity::Warning, "D002", format!("weakening `{}`: {}{at}", c.entry, c.why)),
+                Class::Breaking => (Severity::Warning, "D003", format!("breaking `{}`: {}{at}", c.entry, c.why)),
+                Class::Unclassified => (
+                    Severity::Info,
+                    "D004",
+                    format!(
+                        "unclassified `{}`: {}{at}; it may hide a weakening{}",
+                        c.entry,
+                        c.why,
+                        if c.code.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" (code it governs changed too: {})", c.code.join(", "))
+                        }
+                    ),
+                ),
                 _ => continue,
             }
         };
-        let mut f = Found::new(c.path.clone(), c.line, 1, sev, code, msg);
+        // A removed entry's line is a BASE line; the file in HEAD may not have one there.
+        let mut f = Found::new(c.path.clone(), if c.in_base { 1 } else { c.line }, 1, sev, code, msg);
         for p in &c.code {
             f = f.related(PathBuf::from(p), 1, 1, "governed code that changed");
         }
@@ -892,19 +1125,26 @@ pub fn diff(args: &[String]) -> ExitCode {
         Format::Text => {
             for c in &changes {
                 println!(
-                    "{:13} {} {}: {}  ({}:{})",
+                    "{:13} {} {}: {}  ({}:{}{})",
                     c.class.name(),
                     c.kind,
                     c.entry,
                     c.why,
                     report::uri(&c.path),
-                    c.line
+                    c.line,
+                    if c.in_base { " in BASE" } else { "" }
                 );
                 if flagged(c) {
                     println!("  D001 flagged: its governed code changed too: {}", c.code.join(", "));
                 }
             }
             let n = |cl: Class| changes.iter().filter(|c| c.class == cl).count();
+            if n(Class::Unclassified) > 0 {
+                println!(
+                    "note: {} unclassified change(s) may hide a weakening; `--fail-on weakening` fails on them",
+                    n(Class::Unclassified)
+                );
+            }
             println!(
                 "{} changes: {} breaking, {} weakening, {} unclassified, {} flagged",
                 changes.len(),
@@ -921,6 +1161,7 @@ pub fn diff(args: &[String]) -> ExitCode {
                     json!({
                         "entry": c.entry, "kind": c.kind, "class": c.class.name(), "why": c.why,
                         "file": report::uri(&c.path), "line": c.line,
+                        "side": if c.in_base { "base" } else { "head" },
                         "flagged": flagged(c), "code": c.code,
                     })
                 })
@@ -931,7 +1172,11 @@ pub fn diff(args: &[String]) -> ExitCode {
     }
     let fails = changes.iter().any(flagged)
         || fail_on.is_some_and(|l| {
-            changes.iter().any(|c| c.class == Class::Breaking || (c.class == Class::Weakening && l == Class::Weakening))
+            // Fail closed: an unclassified change may hide a weakening, so it counts as one.
+            changes.iter().any(|c| {
+                c.class == Class::Breaking
+                    || (l == Class::Weakening && matches!(c.class, Class::Weakening | Class::Unclassified))
+            })
         });
     if fails {
         ExitCode::from(1)

@@ -104,15 +104,15 @@
                 },
                 "region": {
                   "endColumn": 1,
-                  "endLine": 17,
+                  "endLine": 1,
                   "startColumn": 1,
-                  "startLine": 17
+                  "startLine": 1
                 }
               }
             }
           ],
           "message": {
-            "text": "breaking `demo::Old`: removed"
+            "text": "breaking `demo::Old`: removed (in BASE at line 17)"
           },
           "ruleId": "D003"
         },
@@ -195,7 +195,7 @@
             }
           ],
           "message": {
-            "text": "weakening `demo::loosened` (`tol` wider) and the code it governs changed together: code/src/lib.rs"
+            "text": "weakening `demo::loosened` (`tol` abs wider) and the code it governs changed together: code/src/lib.rs"
           },
           "relatedLocations": [
             {
@@ -226,15 +226,15 @@
                 },
                 "region": {
                   "endColumn": 1,
-                  "endLine": 35,
+                  "endLine": 1,
                   "startColumn": 1,
-                  "startLine": 35
+                  "startLine": 1
                 }
               }
             }
           ],
           "message": {
-            "text": "weakening `demo::gone` (removed) and the code it governs changed together: code/src/lib.rs"
+            "text": "weakening `demo::gone` (removed) (in BASE at line 35) and the code it governs changed together: code/src/lib.rs"
           },
           "relatedLocations": [
             {
@@ -273,8 +273,25 @@
             }
           ],
           "message": {
-            "text": "unclassified `demo::body`: body changed"
+            "text": "unclassified `demo::body`: body changed; it may hide a weakening (code it governs changed too: code/src/lib.rs)"
           },
+          "relatedLocations": [
+            {
+              "id": 0,
+              "message": {
+                "text": "governed code that changed"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "code/src/lib.rs"
+                },
+                "region": {
+                  "startColumn": 1,
+                  "startLine": 1
+                }
+              }
+            }
+          ],
           "ruleId": "D004"
         },
         {

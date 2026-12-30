@@ -9,6 +9,7 @@
       "flagged": false,
       "kind": "type",
       "line": 3,
+      "side": "head",
       "why": "optional field `b` added"
     },
     {
@@ -19,6 +20,7 @@
       "flagged": false,
       "kind": "type",
       "line": 4,
+      "side": "head",
       "why": "required field `b` added"
     },
     {
@@ -29,6 +31,7 @@
       "flagged": false,
       "kind": "type",
       "line": 5,
+      "side": "head",
       "why": "field `b` removed"
     },
     {
@@ -39,6 +42,7 @@
       "flagged": false,
       "kind": "type",
       "line": 6,
+      "side": "head",
       "why": "variant `B` removed"
     },
     {
@@ -49,6 +53,7 @@
       "flagged": false,
       "kind": "interface",
       "line": 11,
+      "side": "head",
       "why": "signature of `s` changed"
     },
     {
@@ -59,6 +64,7 @@
       "flagged": false,
       "kind": "interface",
       "line": 14,
+      "side": "head",
       "why": "operation `extra` added"
     },
     {
@@ -69,6 +75,7 @@
       "flagged": false,
       "kind": "interface",
       "line": 17,
+      "side": "base",
       "why": "removed"
     },
     {
@@ -79,6 +86,7 @@
       "flagged": false,
       "kind": "interface",
       "line": 18,
+      "side": "head",
       "why": "added"
     },
     {
@@ -91,6 +99,7 @@
       "flagged": true,
       "kind": "effects",
       "line": 24,
+      "side": "head",
       "why": "effects none → net"
     },
     {
@@ -101,6 +110,7 @@
       "flagged": false,
       "kind": "effects",
       "line": 27,
+      "side": "head",
       "why": "effects none → net"
     },
     {
@@ -113,7 +123,8 @@
       "flagged": true,
       "kind": "check",
       "line": 33,
-      "why": "`tol` wider"
+      "side": "head",
+      "why": "`tol` abs wider"
     },
     {
       "class": "strengthening",
@@ -123,7 +134,8 @@
       "flagged": false,
       "kind": "check",
       "line": 34,
-      "why": "`tol` tighter"
+      "side": "head",
+      "why": "`tol` abs tighter"
     },
     {
       "class": "weakening",
@@ -135,16 +147,20 @@
       "flagged": true,
       "kind": "check",
       "line": 35,
+      "side": "base",
       "why": "removed"
     },
     {
       "class": "unclassified",
-      "code": [],
+      "code": [
+        "code/src/lib.rs"
+      ],
       "entry": "demo::body",
       "file": "demo.assay",
       "flagged": false,
       "kind": "check",
       "line": 36,
+      "side": "head",
       "why": "body changed"
     },
     {
@@ -155,6 +171,7 @@
       "flagged": false,
       "kind": "check",
       "line": 37,
+      "side": "head",
       "why": "added"
     },
     {
@@ -165,6 +182,7 @@
       "flagged": false,
       "kind": "rule",
       "line": 44,
+      "side": "head",
       "why": "`except` added: `Api::run`"
     },
     {
@@ -175,6 +193,7 @@
       "flagged": false,
       "kind": "rule",
       "line": 45,
+      "side": "head",
       "why": "`except` removed: `Shop::run`"
     }
   ],
@@ -223,10 +242,10 @@
       "code": "D003",
       "column": 1,
       "end_column": 1,
-      "end_line": 17,
+      "end_line": 1,
       "file": "demo.assay",
-      "line": 17,
-      "message": "breaking `demo::Old`: removed",
+      "line": 1,
+      "message": "breaking `demo::Old`: removed (in BASE at line 17)",
       "severity": "warning"
     },
     {
@@ -264,7 +283,7 @@
       "end_line": 33,
       "file": "demo.assay",
       "line": 33,
-      "message": "weakening `demo::loosened` (`tol` wider) and the code it governs changed together: code/src/lib.rs",
+      "message": "weakening `demo::loosened` (`tol` abs wider) and the code it governs changed together: code/src/lib.rs",
       "related": [
         {
           "column": 1,
@@ -279,10 +298,10 @@
       "code": "D001",
       "column": 1,
       "end_column": 1,
-      "end_line": 35,
+      "end_line": 1,
       "file": "demo.assay",
-      "line": 35,
-      "message": "weakening `demo::gone` (removed) and the code it governs changed together: code/src/lib.rs",
+      "line": 1,
+      "message": "weakening `demo::gone` (removed) (in BASE at line 35) and the code it governs changed together: code/src/lib.rs",
       "related": [
         {
           "column": 1,
@@ -300,7 +319,15 @@
       "end_line": 36,
       "file": "demo.assay",
       "line": 36,
-      "message": "unclassified `demo::body`: body changed",
+      "message": "unclassified `demo::body`: body changed; it may hide a weakening (code it governs changed too: code/src/lib.rs)",
+      "related": [
+        {
+          "column": 1,
+          "file": "code/src/lib.rs",
+          "line": 1,
+          "message": "governed code that changed"
+        }
+      ],
       "severity": "info"
     },
     {
