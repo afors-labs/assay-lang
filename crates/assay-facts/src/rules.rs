@@ -8,6 +8,8 @@
 //! - `never_uses(A, B)`: A's code doesn't refer to B's (for a store, has no database access).
 //! - `layers(A, B, …)`, top first: no layer's code refers to a layer above it.
 //! - `only_effect(A, e)`: no code outside A has effect `e` itself.
+//! - `only_via(A, B, via: [X, …])`: every reference from A's code to B's goes through a listed
+//!   X: made from X's code, or to X itself (`B::op`). Any other is a site.
 //! - `effects` on a component: its methods do only what the list allows, through what they
 //!   call too. On an interface or external: so do the methods of every implementation in the
 //!   code. `await` needs no listing: an `async fn` says it.
@@ -113,6 +115,8 @@ enum Entry {
         pred: Option<String>,
         args: Vec<Named>,
         scope: Option<String>,
+        /// `via: [...]` of `only_via`.
+        via: Vec<Except>,
         except: Vec<Except>,
     },
     Effects {
@@ -198,7 +202,7 @@ pub fn read(an: &Analysis, files: &[FileId], binding: Option<&Binding>) -> Spec 
                 ItemKind::Rules { stmts } => {
                     for s in stmts {
                         let Stmt::Entry(e) = s else { continue };
-                        let (mut pred, mut args, mut scope) = (None, Vec::new(), None);
+                        let (mut pred, mut args, mut scope, mut via) = (None, Vec::new(), None, Vec::new());
                         if let ExprKind::Call(func, a) = &e.body.kind {
                             if let ExprKind::Path(p) = &func.kind {
                                 pred = Some(p.text());
@@ -207,30 +211,27 @@ pub fn read(an: &Analysis, files: &[FileId], binding: Option<&Binding>) -> Spec 
                                 match &x.name {
                                     None => args.push(named(an, f, &x.value)),
                                     Some(n) if n.text == "scope" => scope = words(&x.value),
+                                    Some(n) if n.text == "via" => {
+                                        if let ExprKind::List(xs) = &x.value.kind {
+                                            for v in xs {
+                                                if let ExprKind::Path(p) = &v.kind {
+                                                    via.push(except_of(an, f, p));
+                                                }
+                                            }
+                                        }
+                                    }
                                     Some(_) => {}
                                 }
                             }
                         }
-                        let except = e
-                            .except
-                            .iter()
-                            .flatten()
-                            .map(|p| {
-                                let first = &p.segs[..1];
-                                let head = match an.resolve_segs(f, &[first[0].text.as_str()]) {
-                                    Some(Sym::Item(id)) => item_named(an, id),
-                                    _ => None,
-                                };
-                                let rest = p.segs[1..].iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join("::");
-                                Except { head, rest, whole: p.text() }
-                            })
-                            .collect();
+                        let except = e.except.iter().flatten().map(|p| except_of(an, f, p)).collect();
                         entries.push(Entry::Rule {
                             name: e.name.text.clone(),
                             at: at(e.name.span.start),
                             pred,
                             args,
                             scope,
+                            via,
                             except,
                         });
                     }
@@ -284,6 +285,16 @@ pub fn read(an: &Analysis, files: &[FileId], binding: Option<&Binding>) -> Spec 
         }
     }
     Spec { entries, declared, binding: binding.cloned() }
+}
+
+/// A path in an `except` or `via` list: its first segment, if that names something, and the rest.
+fn except_of(an: &Analysis, file: FileId, p: &assay_syntax::ast::Path) -> Except {
+    let head = match an.resolve_segs(file, &[p.segs[0].text.as_str()]) {
+        Some(Sym::Item(id)) => item_named(an, id),
+        _ => None,
+    };
+    let rest = p.segs[1..].iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join("::");
+    Except { head, rest, whole: p.text() }
 }
 
 fn named(an: &Analysis, file: FileId, e: &Expr) -> Named {
@@ -463,8 +474,8 @@ impl<'a> Code<'a> {
     fn verdict(&self, e: &Entry) -> Verdict {
         let (name, at) = e.head();
         let result = match e {
-            Entry::Rule { pred, args, scope, except, .. } => {
-                self.rule(pred.as_deref(), args, scope.as_deref()).map(|(mut sites, why)| {
+            Entry::Rule { pred, args, scope, via, except, .. } => {
+                self.rule(pred.as_deref(), args, scope.as_deref(), via).map(|(mut sites, why)| {
                     for s in &mut sites {
                         s.excepted = self.excepted(except, &s.at);
                     }
@@ -494,7 +505,13 @@ impl<'a> Code<'a> {
 
     // ------------------------------------------------------------------ rules
 
-    fn rule(&self, pred: Option<&str>, args: &[Named], scope: Option<&str>) -> Result<(Vec<Site>, String), NoVerdict> {
+    fn rule(
+        &self,
+        pred: Option<&str>,
+        args: &[Named],
+        scope: Option<&str>,
+        via: &[Except],
+    ) -> Result<(Vec<Site>, String), NoVerdict> {
         let unchecked = |why: &str| Err((Status::Unchecked, why.to_string()));
         match pred {
             Some("not_inside") => {
@@ -553,6 +570,17 @@ impl<'a> Code<'a> {
                     }
                 }
                 Ok((sites, format!("{} functions outside `{}`", self.facts.functions.len() - mine.len(), a.shown())))
+            }
+            Some("only_via") => {
+                let [a, b] = args else { return unchecked("needs two names") };
+                if via.is_empty() {
+                    return unchecked("needs `via: [...]`");
+                }
+                let ta = self.target(a)?;
+                let tb = self.target(b)?;
+                let list = via.iter().map(|x| x.whole.as_str()).collect::<Vec<_>>().join(", ");
+                let sites = self.direct_uses(&ta, &tb, b.shown(), a.shown(), via, &list);
+                Ok((sites, format!("`{}` to `{}` via {list}", a.shown(), b.shown())))
             }
             Some(other) => unchecked(&format!("`{other}` isn't checked against the code yet")),
             None => unchecked("not a rule predicate"),
@@ -652,6 +680,84 @@ impl<'a> Code<'a> {
             }
         }
         sites
+    }
+
+    /// Where `a`'s code refers to `b`'s other than through one of `via`: from the code of a
+    /// listed component, or to a listed item itself (`B::op`).
+    fn direct_uses(&self, a: &Target, b: &Target, nb: &str, na: &str, via: &[Except], list: &str) -> Vec<Site> {
+        let Target::Code { fns, .. } = a else { return Vec::new() };
+        let mut sites = Vec::new();
+        for &i in fns {
+            let f = &self.facts.functions[i];
+            let through = |to: Option<&str>| via.iter().any(|x| self.via_names(x, f, to));
+            match b {
+                Target::Store => {
+                    if through(None) {
+                        continue;
+                    }
+                    for u in f.uses.iter().filter(|u| u.effect == "db") {
+                        sites.push(Site {
+                            at: u.at.clone(),
+                            message: format!(
+                                "`{na}` uses `{nb}` directly in `{}`, through `{}`, not via {list}",
+                                f.name, u.via
+                            ),
+                            excepted: false,
+                        });
+                    }
+                }
+                Target::Code { .. } => {
+                    for r in f.refs.iter().filter(|r| self.belongs(&r.to, b) && !through(Some(&r.to))) {
+                        sites.push(Site {
+                            at: r.at.clone(),
+                            message: format!(
+                                "`{na}` uses `{nb}` directly in `{}`: it refers to `{}`, not via {list}",
+                                f.name,
+                                self.name_of(&r.to)
+                            ),
+                            excepted: false,
+                        });
+                    }
+                }
+            }
+        }
+        sites
+    }
+
+    /// Whether a `via` entry covers a reference from `f` (to `to`, a code id, when known):
+    /// `X` for a component, when `f` is in its code; `B::op` when `f` is that function or
+    /// the reference is to it.
+    fn via_names(&self, x: &Except, f: &Function, to: Option<&str>) -> bool {
+        if self.names_fn(x, f) {
+            return true;
+        }
+        if x.rest.is_empty() && x.head.is_some() {
+            return false;
+        }
+        let Some(to) = to else { return false };
+        match self.by_id.get(to) {
+            Some(&g) => self.names_fn(x, &self.facts.functions[g]),
+            None => self.facts.items.iter().filter(|i| i.id == to).any(|i| {
+                match x.head.as_ref().and_then(|h| self.target(h).ok()) {
+                    Some(t) => self.belongs(&i.id, &t) && !x.rest.is_empty() && last_is(&i.name, &x.rest),
+                    None => {
+                        let whole = qualified(&i.module, &i.name);
+                        whole == x.whole || whole.ends_with(&format!("::{}", x.whole))
+                    }
+                }
+            }),
+        }
+    }
+
+    /// Whether a `C` / `C::f` / code path names function `f` (as `except` does).
+    fn names_fn(&self, x: &Except, f: &Function) -> bool {
+        if let Some(head) = &x.head {
+            if let Ok(t) = self.target(head) {
+                return self.belongs(&f.id, &t) && (x.rest.is_empty() || last_is(&f.name, &x.rest));
+            }
+        }
+        let whole = qualified(&f.module, &f.name);
+        whole == x.whole || whole.ends_with(&format!("::{}", x.whole))
     }
 
     // ------------------------------------------------------------------ effects
@@ -877,16 +983,7 @@ impl<'a> Code<'a> {
     fn excepted(&self, except: &[Except], at: &Loc) -> bool {
         let Some(i) = self.function_at(at) else { return false };
         let f = &self.facts.functions[i];
-        except.iter().any(|x| {
-            if let Some(head) = &x.head {
-                if let Ok(t) = self.target(head) {
-                    return self.belongs(&f.id, &t)
-                        && (x.rest.is_empty() || f.name == x.rest || f.name.ends_with(&format!("::{}", x.rest)));
-                }
-            }
-            let whole = qualified(&f.module, &f.name);
-            whole == x.whole || whole.ends_with(&format!("::{}", x.whole))
-        })
+        except.iter().any(|x| self.names_fn(x, f))
     }
 
     /// The function a site is in: the one whose uses or references include it.
@@ -896,6 +993,10 @@ impl<'a> Code<'a> {
             .iter()
             .position(|f| f.uses.iter().any(|u| &u.at == at) || f.refs.iter().any(|r| &r.at == at))
     }
+}
+
+fn last_is(name: &str, rest: &str) -> bool {
+    name == rest || name.ends_with(&format!("::{rest}"))
 }
 
 fn qualified(module: &str, name: &str) -> String {

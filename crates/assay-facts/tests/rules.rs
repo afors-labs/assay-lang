@@ -30,7 +30,13 @@ rules {
     later_no_db: never_uses(Later, db)
     moved: never_uses(Api, db) except { Api::handle, Api::legacy } because "being moved to Shop"
     part_moved: never_uses(Api, db) except { Api::legacy } because "being moved to Shop"
-    via: only_via(Api, db, via: [Shop])
+    via_direct: only_via(Api, Shop, via: [Edge])
+    via_op: only_via(Api, Shop, via: [Shop::place])
+    via_component: only_via(Core, db, via: [Shop])
+    via_wrong_component: only_via(Core, db, via: [Relay])
+    via_transitive: only_via(Api, Relay, via: [Edge])
+    via_excepted: only_via(Api, Shop, via: [Edge]) except { Api::handle } because "being moved"
+    via_planned: only_via(Later, Shop, via: [Edge])
 }
 
 bind shop = rust("x") {
@@ -80,6 +86,10 @@ fn facts() -> Facts {
     handle.uses.push(uses("db", "sqlx::query", 11));
     let mut legacy = func("Api::legacy", "Api::legacy", "", Some("Api"));
     legacy.uses.push(uses("db", "sqlx::query", 20));
+    // Api calls its own helper, which calls Relay: a direct reference, one step removed.
+    handle.refs.push(Ref { to: "Api::helper".into(), at: at(71) });
+    let mut helper = func("Api::helper", "Api::helper", "", Some("Api"));
+    helper.refs.push(Ref { to: "Relay#".into(), at: at(70) });
     let mut place = func("shop::Shop::place", "Shop::place", "shop", Some("Shop"));
     place.uses.push(uses("db", "sqlx::query", 30));
     place.refs.push(Ref { to: "Api::handle".into(), at: at(31) });
@@ -95,7 +105,7 @@ fn facts() -> Facts {
         language: "rust".into(),
         package: "shop".into(),
         items: vec![item("Api#", "Api", ""), item("Relay#", "Relay", ""), item("shop/Shop#", "Shop", "shop")],
-        functions: vec![handle, legacy, place, send, stray, route],
+        functions: vec![handle, legacy, place, send, stray, route, helper],
         ..Facts::default()
     }
 }
@@ -172,8 +182,7 @@ fn a_rule_about_a_component_the_code_lacks_is_planned() {
     let v = get(&vs, "later_no_db");
     assert_eq!(v.status, Status::Planned);
     assert_eq!(v.why, "`Later` isn't in the code yet");
-    let v = get(&vs, "via");
-    assert_eq!((v.status, v.why.as_str()), (Status::Unchecked, "`only_via` isn't checked against the code yet"));
+    assert_eq!(get(&vs, "via_planned").status, Status::Planned);
 }
 
 #[test]
@@ -194,6 +203,43 @@ fn effects_lines_hold_or_name_what_they_forbid() {
 #[test]
 fn without_facts_every_entry_is_unchecked_and_says_why() {
     let vs = verdicts(Err("rust-analyzer isn't installed"));
-    assert_eq!(vs.len(), 10);
+    assert_eq!(vs.len(), 16);
     assert!(vs.iter().all(|v| v.status == Status::Unchecked && v.why == "rust-analyzer isn't installed"));
+}
+
+#[test]
+fn only_via_reports_a_direct_reference_with_what_it_reached() {
+    let vs = verdicts(Ok(&facts()));
+    let v = get(&vs, "via_direct");
+    assert_eq!(v.status, Status::Violated);
+    assert_eq!(v.sites.iter().map(|s| s.at.line).collect::<Vec<_>>(), vec![10]);
+    let m = &v.sites[0].message;
+    assert!(m.contains("`Api` uses `Shop` directly in `Api::handle`: it refers to `Shop::place`, not via Edge"), "{m}");
+}
+
+#[test]
+fn only_via_holds_for_a_listed_operation_and_a_listed_component() {
+    let vs = verdicts(Ok(&facts()));
+    // Api::handle calls the listed `Shop::place` itself.
+    assert_eq!(get(&vs, "via_op").status, Status::Holds);
+    // Shop's own database use is Core's, made from the listed Shop; Relay's list excludes it.
+    assert_eq!(get(&vs, "via_component").status, Status::Holds);
+    let v = get(&vs, "via_wrong_component");
+    assert_eq!(v.status, Status::Violated);
+    assert_eq!(v.sites.iter().map(|s| s.at.line).collect::<Vec<_>>(), vec![30]);
+}
+
+#[test]
+fn only_via_follows_a_path_through_a_helper_of_a_as_a_violation() {
+    let vs = verdicts(Ok(&facts()));
+    // Api::handle -> Api::helper -> Relay::send: reported at the helper's call, not the first.
+    let v = get(&vs, "via_transitive");
+    assert_eq!(v.status, Status::Violated);
+    assert_eq!(v.sites.iter().map(|s| s.at.line).collect::<Vec<_>>(), vec![70]);
+}
+
+#[test]
+fn only_via_takes_except_like_the_other_rules() {
+    let vs = verdicts(Ok(&facts()));
+    assert_eq!(get(&vs, "via_excepted").status, Status::Excepted);
 }

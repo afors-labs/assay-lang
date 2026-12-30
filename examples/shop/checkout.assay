@@ -37,6 +37,7 @@ component Relay {
 
 rules {
     api_via_shop: never_uses(Api, db)
+    relay_not_payments: only_via(Relay, Payments, via: [Shop])
     no_net_in_tx: not_inside(net, scope: db.transaction)
 }
 
