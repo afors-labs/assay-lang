@@ -37,6 +37,8 @@ rules {
     via_transitive: only_via(Api, Relay, via: [Edge])
     via_excepted: only_via(Api, Shop, via: [Edge]) except { Api::handle } because "being moved"
     via_planned: only_via(Later, Shop, via: [Edge])
+    store_never_uses: never_uses(db, Api)
+    store_only_via: only_via(db, Api, via: [Shop])
 }
 
 bind shop = rust("x") {
@@ -203,7 +205,7 @@ fn effects_lines_hold_or_name_what_they_forbid() {
 #[test]
 fn without_facts_every_entry_is_unchecked_and_says_why() {
     let vs = verdicts(Err("rust-analyzer isn't installed"));
-    assert_eq!(vs.len(), 16);
+    assert_eq!(vs.len(), 18);
     assert!(vs.iter().all(|v| v.status == Status::Unchecked && v.why == "rust-analyzer isn't installed"));
 }
 
@@ -242,4 +244,15 @@ fn only_via_follows_a_path_through_a_helper_of_a_as_a_violation() {
 fn only_via_takes_except_like_the_other_rules() {
     let vs = verdicts(Ok(&facts()));
     assert_eq!(get(&vs, "via_excepted").status, Status::Excepted);
+}
+
+#[test]
+fn a_store_as_the_first_name_is_unchecked_not_holds() {
+    // `Target::Store` has no code to look through: saying "holds" would claim a check that never ran.
+    let vs = verdicts(Ok(&facts()));
+    for name in ["store_never_uses", "store_only_via"] {
+        let v = get(&vs, name);
+        assert_eq!(v.status, Status::Unchecked, "{name}");
+        assert!(v.why.contains("must be code, not a store"), "{}", v.why);
+    }
 }

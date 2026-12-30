@@ -685,6 +685,7 @@ test` with the other checks), each entry by its name (§8.7):
   it reached; a path A → helper in A → B is one, at the helper's reference. For a store B,
   A's direct database access is the reference. A reference through a trait object or a
   generic bound isn't followed, as for `never_uses`: only static calls and uses are seen.
+  A must be code: with a store as A, `never_uses` and `only_via` are **unchecked**, not holds.
 
 A site in code an `except` names (`C` for all of component `C`, `C::f` for its function `f`)
 is excepted, and an entry whose every site is excepted is **excepted**. An entry about a
@@ -733,6 +734,9 @@ Given the same spec, code, toolchain and run seed, a check **must** give the sam
    counterexamples to a committed regression corpus that every run replays first. A
    counterexample is recorded as its choices, which only the generator version that drew them
    can replay; lines from another version are skipped and counted, never reinterpreted.
+   `assay test --format json|sarif` says when a run added to the corpus, so CI can tell people to
+   commit it: `corpus_added` in the JSON (and the SARIF run's `properties`), and the same line
+   as the text format on stderr.
 6. The subject runs with a fixed clock, time zone and locale, no network, seeded randomness,
    and, for stateful laws, enumerated crash points and recorded schedules. A subject that
    answers differently for the same input is reported as **non-deterministic subject**.
@@ -808,8 +812,10 @@ and what isn't covered is listed `pub` first. It is worked out from the code's m
 the command line wins, and of several projects the strictest applies) exits 1 when less than
 PERCENT of the `pub` types, traits and functions are covered or reached, and lists the `pub` ones
 that are not. "`pub`" means effective visibility, above. Private and `pub(crate)` code never
-counts toward the percentage, covered or not; code with no `pub` items is 100%. Without a
-minimum, coverage is a report only.
+counts toward the percentage, covered or not; code with no `pub` items is 100%. The exception
+is code in a module the index couldn't read (a macro made it): its visibility is unknown, so it
+shows as private but counts as `pub` toward the minimum, and a note says so (fail closed).
+Without a minimum, coverage is a report only.
 
 **Drafting** goes from code to a first spec (`assay draft --from-code DIR [--package NAME] [--out
 FILE.assay] [--force]`). It writes what the code publicly declares, in this syntax, with a `bind`

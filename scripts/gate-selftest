@@ -36,10 +36,19 @@ printf '#!/bin/sh\ncat >/dev/null\nexit 1\n' > "$tmp/fake-scanner"; chmod +x "$t
 
 if [ "${1:-}" = "--full" ]; then
   copy "$tmp/badcheck"
-  printf 'this is not valid assay\n' > "$tmp/badcheck/examples/zz-bad.assay"
+  # Parses and formats cleanly (the test step walks examples/), but `assay check` rejects the duplicate name.
+  printf 'package zz\n\ncomponent A {}\ncomponent A {}\n' > "$tmp/badcheck/examples/zz-bad.assay"
   expect "bad example -> 1 naming check-examples" 1 "GATE RED: check-examples" -- "$here/scripts/gate" "$tmp/badcheck"
   expect "AFORS_SECRET_SCANNER fake scanner exits 1 -> 1 naming secret-scan" 1 "GATE RED: secret-scan" -- \
     env "AFORS_SECRET_SCANNER=$tmp/fake-scanner" "$here/scripts/gate" "$here"
+  # A fake secret in an untracked, unignored file must be scanned: a scanner that is RED on it makes the gate RED.
+  printf '#!/bin/sh\nif grep -q SELFTEST_PLANTED_SECRET; then exit 1; fi\nexit 0\n' > "$tmp/marker-scanner"; chmod +x "$tmp/marker-scanner"
+  planted="$here/selftest-untracked-secret.txt"
+  trap 'rm -rf "$tmp" "$planted"' EXIT
+  echo SELFTEST_PLANTED_SECRET > "$planted"
+  expect "secret in an untracked file -> 1 naming secret-scan" 1 "GATE RED: secret-scan" -- \
+    env "AFORS_SECRET_SCANNER=$tmp/marker-scanner" "$here/scripts/gate" "$here"
+  rm -f "$planted"
   expect "clean tree -> 0" 0 "GATE GREEN" -- "$here/scripts/gate" "$here"
 else
   echo "SELFTEST INCOMPLETE: pass --full for the clean-tree and later-step cases"

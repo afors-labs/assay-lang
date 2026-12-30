@@ -117,6 +117,10 @@ elif ! git rev-parse --verify -q origin/dev >/dev/null 2>&1; then
   echo "notice: no origin/dev to diff against; skipping"
 else
   git diff --no-color --no-ext-diff -U0 origin/dev > "$tmp/diff" || fail
+  # Untracked, unignored files are part of the diff too (a later `git add -A` would commit them).
+  while IFS= read -r -d '' f; do
+    git diff --no-color --no-ext-diff -U0 --no-index /dev/null "$f" >> "$tmp/diff" || [ $? = 1 ] || fail
+  done < <(git ls-files -o --exclude-standard -z)
   "$scanner" scan-secrets < "$tmp/diff" || fail
 fi
 

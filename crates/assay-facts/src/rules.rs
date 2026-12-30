@@ -588,6 +588,9 @@ impl<'a> Code<'a> {
             Some("never_uses") => {
                 let [a, b] = args else { return unchecked("needs two names") };
                 let ta = self.target(a)?;
+                if matches!(ta, Target::Store) {
+                    return unchecked("the first name must be code, not a store");
+                }
                 let tb = self.target(b)?;
                 let sites = self.uses_of(&ta, &tb, b.shown(), &format!("`{}`", a.shown()));
                 Ok((sites, format!("`{}` against `{}`", a.shown(), b.shown())))
@@ -642,6 +645,9 @@ impl<'a> Code<'a> {
                     return unchecked("needs `via: [...]`");
                 }
                 let ta = self.target(a)?;
+                if matches!(ta, Target::Store) {
+                    return unchecked("the first name must be code, not a store");
+                }
                 let tb = self.target(b)?;
                 let list = via.iter().map(|x| x.whole.as_str()).collect::<Vec<_>>().join(", ");
                 let sites = self.direct_uses(&ta, &tb, b.shown(), a.shown(), via, &list);
