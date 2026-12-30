@@ -15,6 +15,38 @@ cd "$root"
 step=""
 fail() { echo "GATE RED: $step"; exit 1; }
 cannot() { echo "GATE COULD NOT RUN: $1"; exit 2; }
+# --- find_scanner: keep this function identical in the gates of planbook, assay and blixt (C25). ---
+# Sets $scanner. The scanner that judges a diff must not be one the branch could have changed.
+# Order: 1. $AFORS_SECRET_SCANNER (set but not an executable file -> exit 2, never falls through);
+# 2. the build of vaksam's origin/dev (vaksam, then thane); 3. the newest build by mtime;
+# 4. vaksam, then thane, on PATH. Without any of them $scanner stays empty.
+find_scanner() {
+  local vak="$HOME/src/afors-labs/vaksam" sha c
+  scanner=""
+  if [ -n "${AFORS_SECRET_SCANNER+set}" ]; then
+    if [ -f "$AFORS_SECRET_SCANNER" ] && [ -x "$AFORS_SECRET_SCANNER" ]; then
+      scanner=$AFORS_SECRET_SCANNER
+      return 0
+    fi
+    cannot "AFORS_SECRET_SCANNER is not an executable file (path: $AFORS_SECRET_SCANNER)"
+  fi
+  if sha=$(git -C "$vak" rev-parse -q --verify origin/dev 2>/dev/null); then
+    for c in "$vak/.local/scanner/$sha/vaksam" "$vak/.local/scanner/$sha/thane"; do
+      if [ -f "$c" ] && [ -x "$c" ]; then scanner=$c; return 0; fi
+    done
+  fi
+  while IFS= read -r c; do
+    if [ -f "$c" ] && [ -x "$c" ]; then scanner=$c; return 0; fi
+  done < <(find "$vak/.local/scanner" -mindepth 2 -maxdepth 2 \( -name vaksam -o -name thane \) \
+             -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
+  for c in vaksam thane; do
+    if scanner=$(command -v "$c" 2>/dev/null); then return 0; fi
+  done
+  scanner=""
+}
+# --- end find_scanner ---
+find_scanner
+
 
 command -v cargo >/dev/null || cannot "cargo is missing (install a stable Rust toolchain)"
 
@@ -78,17 +110,6 @@ fi
 # Secret scan of the diff against origin/dev, where a scanner exists.
 step="secret-scan"
 echo "== $step"
-# Order: the build of vaksam's origin/dev, then the newest build, then a thane on PATH (last, so a
-# stale or lenient install can't weaken the scan).
-scanner=""
-sdir="$HOME/src/afors-labs/vaksam/.local/scanner"
-sha=$(git -C "$HOME/src/afors-labs/vaksam" rev-parse origin/dev 2>/dev/null || true)
-if [ -n "$sha" ] && [ -x "$sdir/$sha/thane" ]; then scanner="$sdir/$sha/thane"
-else
-  newest=$(ls -t "$sdir"/*/thane 2>/dev/null | head -n1 || true)
-  if [ -n "$newest" ] && [ -x "$newest" ]; then scanner="$newest"
-  elif command -v thane >/dev/null; then scanner=$(command -v thane); fi
-fi
 [ -z "$scanner" ] || echo "scanner: $scanner"
 if [ -z "$scanner" ]; then
   echo "notice: no secret scanner found; skipping"
