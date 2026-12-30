@@ -956,3 +956,240 @@ fn slice_two_goldens_json_and_sarif() {
     assert_eq!(sarif_check::sarif_problems(&sarif), Vec::<String>::new());
     golden("diff2.sarif.json", &sarif);
 }
+
+// ------------------------------------------------------------------ slice 2, review fixes (PR #16)
+
+const MACH_PRE: &str = "enum S { A, B, C }\nstore db: postgres {\n    frame orders { id: id @key, n: u32 }\n}\n";
+
+/// H1: a whole surface, store, frame or machine removed is breaking, and added is additive.
+#[test]
+fn a_whole_surface_store_frame_or_machine_removed_is_breaking_and_added_is_additive() {
+    let kinds: &[(&str, &str)] = &[
+        ("surface", "surface api @public(A) { fn a(x: u32) -> u32 }\n"),
+        ("store", "store db2: postgres {\n    frame t { id: id @key }\n}\n"),
+        ("frame", "frame F { id: id, a: u32 }\n"),
+        ("machine", "machine S for db.orders.n {\nA -> B\n}\n"),
+    ];
+    for (kind, text) in kinds {
+        let base = format!("{MACH_PRE}{text}");
+        let (rm, code) = spec_diff(
+            &format!("whole_rm_{kind}"),
+            &format!("package demo\n{base}"),
+            &format!("package demo\n{MACH_PRE}"),
+            &["--no-code", "--fail-on", "breaking"],
+        );
+        let entry = rm["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["kind"] == *kind)
+            .unwrap_or_else(|| panic!("{kind}: {rm}"))
+            .clone();
+        assert_eq!(entry["class"], "breaking", "{kind} removed: {entry}");
+        assert_eq!(code, Some(1), "{kind} removed must fail --fail-on breaking");
+        let add = classes_of(&format!("whole_add_{kind}"), MACH_PRE, &base);
+        let entry = add["changes"].as_array().unwrap().iter().find(|c| c["kind"] == *kind).unwrap();
+        assert_eq!(entry["class"], "additive", "{kind} added: {entry}");
+    }
+}
+
+/// H2: a breaking surface change made together with its bound code is flagged (D001); so is a
+/// frame weakening with its bound code, and the machine follows the store its target names.
+#[test]
+fn surface_store_frame_and_machine_changes_are_flagged_with_their_bound_code() {
+    let spec = |route: &str, key: &str, trans: &str| {
+        format!(
+            "package demo\nenum S {{ A, B, C }}\nstore db: postgres {{\n    frame orders {{ id: id, n: u32 {key} }}\n}}\nmachine S for db.orders.n {{\n{trans}\n}}\nsurface api @public(A) {{ {route} }}\nbind demo = rust(\"code\") {{\n    api = file(\"api.graphql\")\n    db = file(\"db.sql\")\n    orders = file(\"orders.rs\")\n    S = file(\"s.rs\")\n}}\n"
+        )
+    };
+    let code = |n: &str| {
+        vec![
+            ("code/api.graphql", n.to_string()),
+            ("code/db.sql", n.to_string()),
+            ("code/orders.rs", n.to_string()),
+            ("code/s.rs", n.to_string()),
+        ]
+    };
+    let mk = |spec: String, n: &str| {
+        let mut v = vec![("demo.assay".to_string(), spec)];
+        v.extend(code(n).into_iter().map(|(p, t)| (p.to_string(), t)));
+        v
+    };
+    let (v1, v2) = (
+        mk(spec("fn a(x: u32, y: u32) -> u32", "", "A -> B\nB -> C"), "1"),
+        mk(spec("fn a(x: u32) -> u32", "@key", "A -> B"), "2"),
+    );
+    let borrow = |v: &Vec<(String, String)>| -> Vec<(String, String)> { v.clone() };
+    let (a, b) = (borrow(&v1), borrow(&v2));
+    let ar: Vec<(&str, &str)> = a.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    let br: Vec<(&str, &str)> = b.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    let dir = fixture("flag_new_kinds", &ar, &br);
+    let (doc, status) = json(&dir, &["v1", "v2"]);
+    for e in ["demo::api", "demo::db", "demo::S"] {
+        assert_eq!(change(&doc, e)["flagged"], true, "{e}: {}", change(&doc, e));
+    }
+    assert_eq!(change(&doc, "demo::api")["code"], serde_json::json!(["code/api.graphql"]));
+    assert_eq!(status, Some(1));
+    // The same spec change with the code untouched is not flagged.
+    let same: Vec<(String, String)> = {
+        let mut v = vec![("demo.assay".to_string(), b[0].1.clone())];
+        v.extend(code("1").into_iter().map(|(p, t)| (p.to_string(), t)));
+        v
+    };
+    let sr: Vec<(&str, &str)> = same.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    let dir = fixture("flag_new_kinds_quiet", &ar, &sr);
+    let (doc, status) = json(&dir, &["v1", "v2"]);
+    assert_eq!(change(&doc, "demo::api")["flagged"], false);
+    assert_eq!(status, Some(0));
+}
+
+/// H3: `@requires` on a route is compared on its own, even when another route changed too.
+#[test]
+fn a_routes_requires_is_compared_even_when_the_file_has_other_changes() {
+    let s = |attrs: &str, extra: &str| format!("surface api @public(A) {{ fn a(x: u32) -> u32 {attrs}\n{extra} }}\n");
+    let base = s("@requires(A)", "");
+    let added = classes_of("req_with_add", &base, &s("@requires(A && B)", "fn b() -> u32"));
+    assert_class(&added, "demo::api", "additive");
+    assert!(change(&added, "demo::api")["why"].as_str().unwrap().contains("tightened"));
+    assert_class(
+        &classes_of("req_loose", &s("@requires(A && B)", ""), &s("@requires(A)", "fn b() -> u32")),
+        "demo::api",
+        "weakening",
+    );
+    assert_class(&classes_of("req_tight", &base, &s("@requires(A && B)", "")), "demo::api", "strengthening");
+    assert_class(&classes_of("req_new", &s("", ""), &s("@requires(A)", "")), "demo::api", "strengthening");
+    assert_class(&classes_of("req_gone", &base, &s("", "")), "demo::api", "weakening");
+    assert_class(&classes_of("req_other", &base, &s("@requires(B)", "")), "demo::api", "unclassified");
+    // Another attribute changed alongside an added route: still reported.
+    let doc = classes_of("attr_with_add", &s("@calls(X)", ""), &s("@calls(Y)", "fn b() -> u32"));
+    assert!(change(&doc, "demo::api")["why"].as_str().unwrap().contains("attributes of `a` changed"));
+}
+
+/// M2: a transition into a start state takes the start away.
+#[test]
+fn a_transition_that_removes_a_start_state_is_breaking() {
+    let m = |t: &str| format!("{MACH_PRE}machine S for db.orders.n {{\n{t}\n}}\n");
+    let doc = classes_of("start_lost", &m("A -> B\nC -> B"), &m("A -> B\nC -> B\nC -> A"));
+    assert_class(&doc, "demo::S", "breaking");
+    assert!(change(&doc, "demo::S")["why"].as_str().unwrap().contains("state `A` can no longer start a row"));
+    // Taking a transition away can give a state back the start: reported as a part (the removal
+    // is breaking on its own).
+    let doc = classes_of("start_gained", &m("C -> A\nA -> B"), &m("A -> B\nC -> B"));
+    assert!(change(&doc, "demo::S")["why"].as_str().unwrap().contains("state `A` can now start a row"));
+}
+
+/// M3: a surface whose bound code changed is `unclassified`, naming that code.
+#[test]
+fn a_surface_whose_bound_code_changed_is_unclassified_and_names_it() {
+    let spec = "package demo\nsurface api @public(A) { fn a(x: u32) -> u32 }\nbind demo = rust(\"code\") {\n    api = file(\"api.graphql\")\n}\n";
+    let dir = fixture(
+        "surface_code",
+        &[("demo.assay", spec), ("code/api.graphql", "1")],
+        &[("demo.assay", spec), ("code/api.graphql", "2")],
+    );
+    let (doc, _) = json(&dir, &["v1", "v2"]);
+    assert_class(&doc, "demo::api", "unclassified");
+    assert_eq!(change(&doc, "demo::api")["code"], serde_json::json!(["code/api.graphql"]));
+    // Code untouched: nothing to report.
+    let dir = fixture(
+        "surface_code_same",
+        &[("demo.assay", spec), ("code/api.graphql", "1")],
+        &[("demo.assay", spec), ("code/api.graphql", "1"), ("code/other.txt", "x")],
+    );
+    assert!(json(&dir, &["v1", "v2"]).0["changes"].as_array().unwrap().is_empty());
+}
+
+/// M4: a record a surface route names changed: the surface is `unclassified`.
+#[test]
+fn a_record_used_by_a_surface_route_marks_the_surface_unclassified() {
+    let s = |r: &str| {
+        format!("record Order {{ qty: u32 @range({r}) }}\nsurface api @public(A) {{ fn create(o: Order) -> u32 }}\n")
+    };
+    let doc = classes_of("surface_record", &s("1..=100"), &s("1..=10"));
+    assert_class(&doc, "demo::Order", "strengthening");
+    assert_class(&doc, "demo::api", "unclassified");
+    assert!(change(&doc, "demo::api")["why"].as_str().unwrap().contains("type `demo::Order` used by the surface"));
+}
+
+/// L1: a surface that a check uses is one entry, not two.
+#[test]
+fn a_surface_a_check_uses_is_indexed_once() {
+    let s = |r: &str| format!("surface api @public(A) {{ fn a(x: u32) -> u32 {r} }}\n");
+    let doc = classes_of("surface_once", &s(""), &s("\nfn b() -> u32"));
+    let n = doc["changes"].as_array().unwrap().iter().filter(|c| c["entry"] == "demo::api").count();
+    assert_eq!(n, 1, "{doc}");
+}
+
+/// The rows §16 names that had no test: promises, `@where`, a non-numeric bound, the machine's
+/// `for` target, the store's kind, frame attributes, and a `Result` response.
+#[test]
+fn the_remaining_unclassified_and_result_rows() {
+    let sf = |r: &str| format!("surface api @public(A) {{ {r} }}\n");
+    assert_class(
+        &classes_of(
+            "u_promises",
+            &sf("@concurrency(shared) fn a(x: u32) -> u32"),
+            &sf("@concurrency(exclusive) fn a(x: u32) -> u32"),
+        ),
+        "demo::api",
+        "unclassified",
+    );
+    assert_class(
+        &classes_of("u_where", &sf("fn a(x: u32 @where(x > 1)) -> u32"), &sf("fn a(x: u32 @where(x > 2)) -> u32")),
+        "demo::api",
+        "unclassified",
+    );
+    assert_class(
+        &classes_of("u_bound", &sf("fn a(x: u32 @range(0..N)) -> u32"), &sf("fn a(x: u32 @range(0..M)) -> u32")),
+        "demo::api",
+        "unclassified",
+    );
+    let m = |t: &str| format!("{MACH_PRE}machine S for {t} {{\nA -> B\n}}\n");
+    assert_class(&classes_of("u_target", &m("db.orders.n"), &m("db.orders.id")), "demo::S", "unclassified");
+    assert_class(&classes_of("u_kind", MACH_PRE, &MACH_PRE.replace("postgres", "sqlite")), "demo::db", "unclassified");
+    assert_class(
+        &classes_of("u_frame_attr", "frame F { id: id }", "frame F @x(1) { id: id }"),
+        "demo::F",
+        "unclassified",
+    );
+    let r = |range: &str, err: &str| {
+        format!("type P = u32 @range({range})\n{}", sf(&format!("fn a(x: u32) -> Result<P, {err}>")))
+    };
+    assert_class(&classes_of("res_ok", &r("0..100", "string"), &r("0..10", "string")), "demo::api", "strengthening");
+    assert_class(&classes_of("res_err", &r("0..100", "string"), &r("0..100", "u32")), "demo::api", "breaking");
+}
+
+/// The worst part wins: a surface that is only additive and a machine that is only breaking (and
+/// the reverse) both fail `--fail-on breaking`.
+#[test]
+fn either_kind_alone_decides_the_exit_status() {
+    let spec = |route: &str, trans: &str| {
+        format!(
+            "package demo\n{MACH_PRE}machine S for db.orders.n {{\n{trans}\n}}\nsurface api @public(A) {{ {route} }}\n"
+        )
+    };
+    let run = |name: &str, a: String, b: String| {
+        json(
+            &fixture(name, &[("demo.assay", &a)], &[("demo.assay", &b)]),
+            &["v1", "v2", "--fail-on", "breaking", "--no-code"],
+        )
+    };
+    let (doc, status) = run(
+        "only_machine",
+        spec("fn a(x: u32) -> u32", "A -> B\nB -> C"),
+        spec("fn a(x: u32) -> u32\nfn n() -> u32", "A -> B"),
+    );
+    assert_eq!(
+        (class(&doc, "demo::api"), class(&doc, "demo::S"), status),
+        ("additive".into(), "breaking".into(), Some(1))
+    );
+    let (doc, status) = run(
+        "only_surface",
+        spec("fn a(x: u32, y: u32) -> u32", "A -> B"),
+        spec("fn a(x: u32) -> u32", "A -> B\nB -> C"),
+    );
+    assert_eq!(
+        (class(&doc, "demo::api"), class(&doc, "demo::S"), status),
+        ("breaking".into(), "additive".into(), Some(1))
+    );
+}

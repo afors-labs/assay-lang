@@ -1046,7 +1046,10 @@ fn requires_terms(attr: &str) -> Option<BTreeSet<String>> {
 /// is the set of conditions a caller must meet: fewer is weakening, more is strengthening. Any
 /// other attribute that changed is `unclassified`.
 fn route_attr_parts(n: &str, a: &Value, b: &Value) -> Vec<Part> {
-    let texts = |v: &Value| -> Vec<String> { strings(v).into_iter().collect() };
+    // Tokens are stored space-separated (`@ requires ( A )`): compare them compacted.
+    let texts = |v: &Value| -> Vec<String> {
+        strings(v).into_iter().map(|t| t.split_whitespace().collect::<String>()).collect()
+    };
     let (x, y) = (texts(a), texts(b));
     let mut out = Vec::new();
     let is_req = |t: &String| t.trim_start().starts_with("@requires");
