@@ -369,14 +369,19 @@ fn a_library_and_binary_keep_the_binarys_modules_out_of_the_api() {
         &[
             ("src/lib.rs", "pub fn api() {}\npub struct Config;\n"),
             ("src/main.rs", "mod cli;\npub struct Config;\nfn main() {\n    cli::run();\n}\n"),
-            ("src/cli.rs", "pub fn run() {}\npub struct Args;\n"),
+            ("src/cli.rs", "mod args;\npub fn run() {}\npub struct Args;\n"),
+            ("src/cli/args.rs", "pub fn parse() {}\n"),
         ],
     );
+    // The binary's nested module is still the binary's: no false "not in the index" note.
+    let o = assay(&dir, &["coverage", "demo.assay"]);
+    assert!(!text(&o).contains("note:"), "{}", text(&o));
     let v = parts(&dir);
     let vis = |n: &str| -> Vec<&str> { v.iter().filter(|(k, _)| k == n).map(|(_, v)| v.as_str()).collect() };
     assert_eq!(vis("api"), ["public"]);
     assert_eq!(vis("run"), ["crate"]);
     assert_eq!(vis("Args"), ["crate"]);
+    assert_eq!(vis("parse"), ["crate"]);
     // The library's `Config` is public; the binary's is not.
     let mut c = vis("Config");
     c.sort_unstable();
@@ -473,4 +478,14 @@ pub fn outer() {
             assert_ne!(vis, "public", "{n} in {v:?}");
         }
     }
+}
+
+/// With nothing missed, the JSON has no `notes` (the miss itself, which rust-analyzer can't be
+/// made to produce from a planted crate, is covered by `coverage.rs`'s unit test).
+#[test]
+fn the_json_has_no_notes_when_no_lookup_missed() {
+    let dir = plant("nomiss", "");
+    let o = assay(&dir, &["coverage", "demo.assay", "--format", "json"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(v.get("notes").is_none() && !text(&o).contains("note:"), "{}", text(&o));
 }

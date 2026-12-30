@@ -45,11 +45,6 @@ pub fn is_bin(path: &str) -> bool {
     path == "src/main.rs" || path.starts_with("src/bin/")
 }
 
-/// Whether `path` is `under` or inside it.
-fn within_module(path: &str, under: &str) -> bool {
-    path == under || path.strip_prefix(under).is_some_and(|r| r.starts_with("::"))
-}
-
 struct Export {
     /// As declared on the `use`.
     vis: Visibility,
@@ -202,11 +197,19 @@ impl Tree {
         exported.get(path).map_or(normal, |&e| widen(normal, e))
     }
 
-    /// Whether a module belongs to the binary: `main.rs` declares it, and no library file does.
+    /// Whether a module belongs to the binary: the outermost module on its way that `main.rs`
+    /// declares and no library file does (`cli` for `cli::args`; `shared`, which both declare,
+    /// is the library's).
     fn is_bin_module(&self, module: &str) -> bool {
-        !module.is_empty()
-            && self.bin_mods.iter().any(|b| within_module(module, b))
-            && !self.lib_mods.iter().any(|l| within_module(module, l))
+        let mut end = 0;
+        for part in module.split("::").filter(|p| !p.is_empty()) {
+            end = if end == 0 { part.len() } else { end + 2 + part.len() };
+            let path = &module[..end];
+            if self.bin_mods.contains(path) && !self.lib_mods.contains(path) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether a part is the binary's: its file is, or its module is.
@@ -231,7 +234,8 @@ impl Tree {
         let mut changed = false;
         match target {
             Target::Module(m) => {
-                let own = self.mods.get(m).copied().unwrap_or(Visibility::Public);
+                // A module whose `mod` wasn't read (a macro made it) is private, as `module()` has it.
+                let own = self.mods.get(m).copied().unwrap_or(Visibility::Private);
                 changed |= lift(&mut st.modules, m, narrow(own, reach));
             }
             Target::Id(id) => {
@@ -393,8 +397,10 @@ mod tests {
     fn what_only_main_declares_is_the_binarys_unless_the_library_declares_it_too() {
         let mut t = Tree::default();
         t.bin_mods.extend(["cli".to_string(), "shared".to_string()]);
-        t.lib_mods.insert("shared".to_string());
+        // As the library files record it: `cli.rs` declares `mod args;`, `main.rs` returned early.
+        t.lib_mods.extend(["shared".to_string(), "cli::args".to_string()]);
         t.mods.insert("shared".into(), Visibility::Public);
+        t.mods.insert("cli::args".into(), Visibility::Public);
         let mut facts = Facts {
             items: vec![
                 item("A", "cli", "src/cli.rs"),
@@ -407,5 +413,18 @@ mod tests {
         let v: Vec<_> = facts.items.iter().map(|i| i.visibility).collect();
         assert_eq!(v, [Visibility::Crate, Visibility::Crate, Visibility::Public]);
         assert!(facts.notes.is_empty(), "{:?}", facts.notes);
+    }
+
+    #[test]
+    fn a_re_export_of_a_module_the_index_missed_does_not_make_it_public() {
+        let mut t = Tree::default();
+        t.exports.push(Export {
+            vis: Visibility::Public,
+            module: String::new(),
+            target: Target::Module("made".into()),
+        });
+        let mut facts = Facts { items: vec![item("A", "made", "src/lib.rs")], ..Facts::default() };
+        t.resolve(&mut facts, true);
+        assert_eq!(facts.items[0].visibility, Visibility::Private);
     }
 }

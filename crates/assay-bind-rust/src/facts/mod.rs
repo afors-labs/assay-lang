@@ -214,15 +214,16 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
     // rust-analyzer names what a function body declares by its module (`demo/helper().`), as if
     // the body weren't there. Nothing outside the body can name it, so it is never public.
     let bodies: Vec<(Pos, Pos)> = fns.iter().map(|r| r.range).collect();
-    let in_body = |p: Pos| bodies.iter().any(|&(s, e)| s < p && p < e);
     let pos = |l: &Loc| (l.line - 1, l.col - 1);
     for r in &mut fns {
-        if in_body(pos(&r.f.at)) {
+        // Inside another function's range, not just inside its own.
+        if bodies.iter().any(|&(s, e)| s < r.range.0 && r.range.1 <= e) {
             r.f.visibility = Visibility::Private;
         }
     }
     for i in &mut facts.items[first_item..] {
-        if in_body(pos(&i.at)) {
+        let p = pos(&i.at);
+        if bodies.iter().any(|&(s, e)| s <= p && p < e) {
             i.visibility = Visibility::Private;
         }
     }
