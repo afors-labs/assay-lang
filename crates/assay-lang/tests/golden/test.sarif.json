@@ -3,7 +3,8 @@
   "runs": [
     {
       "properties": {
-        "command": "test"
+        "command": "test",
+        "corpus_added": 1
       },
       "results": [
         {

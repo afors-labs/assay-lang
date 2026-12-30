@@ -83,9 +83,22 @@ pub struct Coverage {
     /// Types and traits, then functions, each in the order the code has them.
     pub parts: Vec<Part>,
     pub missing: Vec<Missing>,
+    /// Modules the binding couldn't read ([`Facts::unread_modules`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unread_modules: Vec<String>,
 }
 
 impl Coverage {
+    /// Whether `p` counts against the public minimum: it is `pub`, or its visibility is unknown
+    /// because it sits in a module the binding couldn't read (unknown is not private: fail closed).
+    fn counts_as_public(&self, p: &Part) -> bool {
+        p.visibility == Visibility::Public
+            || self
+                .unread_modules
+                .iter()
+                .any(|m| p.module == *m || p.module.strip_prefix(m.as_str()).is_some_and(|r| r.starts_with("::")))
+    }
+
     /// How many types and traits (`functions` false) or functions have each status.
     pub fn count(&self, functions: bool, status: Status) -> usize {
         self.parts.iter().filter(|p| (p.kind == PartKind::Function) == functions && p.status == status).count()
@@ -94,7 +107,7 @@ impl Coverage {
     /// The public types, traits and functions (`pub`), and the share of them the spec covers or
     /// reaches, as a percentage. 100 when the code has none.
     pub fn public_percent(&self) -> (usize, usize, f64) {
-        let public: Vec<&Part> = self.parts.iter().filter(|p| p.visibility == Visibility::Public).collect();
+        let public: Vec<&Part> = self.parts.iter().filter(|p| self.counts_as_public(p)).collect();
         let done = public.iter().filter(|p| p.status != Status::NotCovered).count();
         let pct = if public.is_empty() { 100.0 } else { done as f64 * 100.0 / public.len() as f64 };
         (done, public.len(), pct)
@@ -102,11 +115,8 @@ impl Coverage {
 
     /// The public parts that are neither covered nor reached, in the order the code has them.
     pub fn uncovered_public(&self) -> Vec<&Part> {
-        let mut v: Vec<&Part> = self
-            .parts
-            .iter()
-            .filter(|p| p.visibility == Visibility::Public && p.status == Status::NotCovered)
-            .collect();
+        let mut v: Vec<&Part> =
+            self.parts.iter().filter(|p| self.counts_as_public(p) && p.status == Status::NotCovered).collect();
         v.sort_by(|a, b| a.at.cmp(&b.at));
         v
     }
@@ -338,7 +348,7 @@ pub fn coverage(specs: &[&Spec], facts: &Facts) -> Coverage {
     }
     missing.sort_by(|a, b| (&a.at.path, a.at.line, a.at.col).cmp(&(&b.at.path, b.at.line, b.at.col)));
     missing.dedup_by(|a, b| a.name == b.name);
-    Coverage { parts, missing }
+    Coverage { parts, missing, unread_modules: facts.unread_modules.clone() }
 }
 
 /// `order_lines` as a type name: `OrderLines`.

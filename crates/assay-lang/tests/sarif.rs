@@ -247,6 +247,8 @@ fn test_sarif_has_what_failed_when_run() {
     assert!(c.contains(&"V002") && c.contains(&"V001"), "{c:?}");
     // `never_below` holds: no finding.
     assert!(!results(&doc).iter().any(|r| r["message"]["text"].as_str().unwrap().contains("never_below")));
+    // The sarif run was the first: it wrote counterexamples to the corpus and says so.
+    assert!(doc["runs"][0]["properties"]["corpus_added"].as_u64().unwrap() >= 1, "sarif run properties");
     golden("test", &doc);
     let mut a = args.to_vec();
     a.extend(["--format", "json"]);
@@ -256,6 +258,20 @@ fn test_sarif_has_what_failed_when_run() {
     // Same exit code for each format, and for text.
     let text = assay(&dir, &args).status.code();
     assert_eq!(text, Some(1));
+}
+
+#[test]
+fn test_json_says_when_it_added_counterexamples_to_the_corpus() {
+    let dir = plant("test_corpus", SPEC, LIB);
+    let args = ["test", "--cases", "8", "--seed", "1", "demo.assay", "--format", "json"];
+    let first = assay(&dir, &args);
+    let j = json_of(&first);
+    assert!(j["corpus_added"].as_u64().unwrap() >= 1, "{j}");
+    // The notice the text format prints is kept on stderr, so a CI log still says to commit it.
+    assert!(String::from_utf8_lossy(&first.stderr).contains("commit it"), "{}", String::from_utf8_lossy(&first.stderr));
+    // A second run replays the corpus and finds nothing new.
+    let again = json_of(&assay(&dir, &args));
+    assert_eq!(again["corpus_added"], 0);
 }
 
 #[test]
