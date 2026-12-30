@@ -1113,10 +1113,18 @@ reads the response, so the direction of a range matters:
 | the response's type (or a `Result`'s error type) changed | breaking |
 | a name added to / removed from `@public(…)` | additive / breaking |
 | a route's `@requires` with conditions added / dropped (conditions joined by `&&`) | strengthening / weakening |
+| the same `@requires` conditions written in another order | neutral |
 | a route's promises, a `@where` on a field, other attributes (and a `@requires` that isn't plainly looser or tighter), or a range with bounds that aren't plain numbers | unclassified |
-| a record or enum a route names changed (its effect on callers isn't compared) | unclassified |
+| a route's `effects`, or the surface's own `uses` or `effects` members, changed | unclassified |
+| any other change to a route's text that none of the rows above classified | unclassified |
+| a record or enum the surface names, in a route or a `param`, or that one of those records names in turn, changed (its effect on callers isn't compared) | unclassified |
 | the code the surface is bound to changed in `BASE..HEAD` (with `--code`; the surface extracted from the code isn't compared yet) | unclassified, naming the code |
 | a whole surface added / removed | additive / breaking |
+
+A tightened `@requires` is strengthening although it accepts fewer callers, like a narrower input range
+being breaking: `@requires` is a permission formula, so tightening it is stricter access control, and a
+view or link in the spec that no longer satisfies it fails L006 / L008, so callers in the spec aren't
+silently broken.
 
 Fields reordered is breaking because calls may be positional; for named calls it is noise, kept
 conservative. The brief's "method" is read as `async` or fallible, since the language has no HTTP
@@ -1134,9 +1142,10 @@ loosened or tightened: it will land with the syntax. A changed `for` target is `
 |---|---|
 | a table added to a store; a column added | additive |
 | a table removed; a column removed; a column's type, range or unit changed; a `@grain` added, removed or changed | breaking |
-| the key moved (the `@key` column, or `id` when none is marked); a whole store or frame removed | breaking |
+| a store's table: the key moved (the `@key` column, or `id` when none is marked); a whole store or frame removed | breaking |
+| a top-level frame, which has no implicit key: a `@key` added / removed | strengthening / weakening |
 | `@unique` added / removed | strengthening / weakening |
-| an explicit `@key` written or dropped on the column that is the key anyway | neutral |
+| in a store's table, an explicit `@key` written or dropped on the column that is the key anyway (`id`) | neutral |
 | a whole store or frame added | additive |
 | other attributes changed; `..` (open) added or removed; the store's kind changed | unclassified |
 

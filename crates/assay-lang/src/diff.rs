@@ -324,18 +324,50 @@ impl Side {
                         public.dedup();
                         v["public"] = json!(public);
                         v["attrs"] = json!(other);
-                        // A route's attributes (`@requires`, `@calls`, ...) as written, by route.
-                        let routes: serde_json::Map<String, Value> = members
-                            .iter()
-                            .filter_map(|m| match m {
-                                assay_syntax::ast::Member::Fn(f) => Some((
-                                    f.name.text.clone(),
-                                    json!(f.attrs.iter().map(|a| significant(text(a.span))).collect::<Vec<_>>()),
-                                )),
-                                _ => None,
-                            })
-                            .collect();
+                        // A route's attributes (`@requires`, `@calls`, ...) as written, by route;
+                        // its `effects` block; and its own text without the attributes, so a change
+                        // the other fields miss is still seen (see `surface_parts`).
+                        let (mut routes, mut effects, mut sigs) =
+                            (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new());
+                        let (mut uses, mut own_effects) = (Vec::new(), Vec::new());
+                        for m in members {
+                            match m {
+                                assay_syntax::ast::Member::Fn(f) => {
+                                    let n = f.name.text.clone();
+                                    routes.insert(
+                                        n.clone(),
+                                        json!(f.attrs.iter().map(|a| significant(text(a.span))).collect::<Vec<_>>()),
+                                    );
+                                    effects.insert(
+                                        n.clone(),
+                                        json!(f.effects.as_ref().map(|e| significant(text(e.span)))),
+                                    );
+                                    // The route's text without its attributes (compared on their own).
+                                    let mut cuts: Vec<assay_syntax::Span> = f.attrs.iter().map(|a| a.span).collect();
+                                    cuts.sort_by_key(|c| c.start);
+                                    let (mut at, mut kept) = (f.span.start, String::new());
+                                    for c in cuts {
+                                        if c.start >= at {
+                                            kept.push_str(&fd.text[at as usize..c.start as usize]);
+                                            kept.push(' ');
+                                            at = c.end;
+                                        }
+                                    }
+                                    kept.push_str(&fd.text[at as usize..f.span.end as usize]);
+                                    sigs.insert(n, json!(significant(&kept)));
+                                }
+                                assay_syntax::ast::Member::Uses(ps) => uses.extend(ps.iter().map(|p| p.text())),
+                                assay_syntax::ast::Member::Effects(e) => own_effects.push(significant(text(e.span))),
+                                _ => {}
+                            }
+                        }
+                        uses.sort();
+                        own_effects.sort();
                         v["route_attrs"] = Value::Object(routes);
+                        v["route_effects"] = Value::Object(effects);
+                        v["route_text"] = Value::Object(sigs);
+                        v["member_uses"] = json!(uses);
+                        v["member_effects"] = json!(own_effects);
                         ("surface", name, v, vec![name.text.clone()])
                     }
                     _ => continue,
@@ -817,7 +849,7 @@ fn frame_value(f: &assay_syntax::ast::Frame, text: &str) -> Value {
     json!({"grain": grain, "attrs": other, "columns": cols, "open": f.open.is_some()})
 }
 
-fn frame_parts(a: &Value, b: &Value, who: &str) -> Vec<Part> {
+fn frame_parts(a: &Value, b: &Value, who: &str, table: bool) -> Vec<Part> {
     let mut out = Vec::new();
     let (x, y) =
         (a["columns"].as_object().cloned().unwrap_or_default(), b["columns"].as_object().cloned().unwrap_or_default());
@@ -839,20 +871,32 @@ fn frame_parts(a: &Value, b: &Value, who: &str) -> Vec<Part> {
     for n in x.keys().filter(|n| !y.contains_key(*n)) {
         out.push((Class::Breaking, format!("{who}column `{n}` removed")));
     }
-    // The key is the `@key` column, or `id` when none is marked (§5.2): it is the row's identity,
-    // so moving it is breaking like `@grain`; an explicit `@key` on `id` changes nothing.
-    let key = |cols: &serde_json::Map<String, Value>| -> Option<String> {
-        cols.iter()
-            .find(|(_, c)| c["key"] == true)
-            .map(|(n, _)| n.clone())
-            .or_else(|| cols.contains_key("id").then(|| "id".to_string()))
-    };
-    let (ka, kb) = (key(&x), key(&y));
-    if ka != kb {
-        let show = |k: &Option<String>| k.as_ref().map(|k| format!("`{k}`")).unwrap_or_else(|| "none".into());
-        out.push((Class::Breaking, format!("{who}key moved from {} to {}", show(&ka), show(&kb))));
-    } else if x.iter().any(|(n, c)| y.get(n).is_some_and(|d| d["key"] != c["key"])) {
-        out.push((Class::Neutral, format!("{who}`@key` written or dropped on the column that is the key anyway")));
+    if table {
+        // A store's table has the key of its `@key` column, or `id` when none is marked (§5.2,
+        // whether or not an `id` column is written: the lowering adds it): it is the row's
+        // identity, so moving it is breaking like `@grain`; an explicit `@key` on `id` changes
+        // nothing.
+        let key = |cols: &serde_json::Map<String, Value>| -> String {
+            cols.iter().find(|(_, c)| c["key"] == true).map(|(n, _)| n.clone()).unwrap_or_else(|| "id".to_string())
+        };
+        let (ka, kb) = (key(&x), key(&y));
+        if ka != kb {
+            out.push((Class::Breaking, format!("{who}key moved from `{ka}` to `{kb}`")));
+        } else if x.iter().any(|(n, c)| y.get(n).is_some_and(|d| d["key"] != c["key"])) {
+            out.push((Class::Neutral, format!("{who}`@key` written or dropped on the column that is the key anyway")));
+        }
+    } else {
+        // A top-level frame has no implicit key: a `@key` added is stricter, one removed is looser.
+        let keys = |c: &serde_json::Map<String, Value>| -> BTreeSet<String> {
+            c.iter().filter(|(_, c)| c["key"] == true).map(|(n, _)| n.clone()).collect()
+        };
+        let (ka, kb) = (keys(&x), keys(&y));
+        for n in ka.difference(&kb).filter(|n| y.contains_key(*n)) {
+            out.push((Class::Weakening, format!("{who}`@key` removed from `{n}`")));
+        }
+        for n in kb.difference(&ka).filter(|n| x.contains_key(*n)) {
+            out.push((Class::Strengthening, format!("{who}`@key` added on `{n}`")));
+        }
     }
     if a["grain"] != b["grain"] {
         out.push((Class::Breaking, format!("{who}`@grain` changed")));
@@ -873,7 +917,7 @@ fn store_parts(a: &Value, b: &Value) -> Vec<Part> {
     for (n, f) in &y {
         match x.get(n) {
             None => out.push((Class::Additive, format!("table `{n}` added"))),
-            Some(o) if o != f => out.extend(frame_parts(o, f, &format!("table `{n}`: "))),
+            Some(o) if o != f => out.extend(frame_parts(o, f, &format!("table `{n}`: "), true)),
             _ => {}
         }
     }
@@ -1063,20 +1107,30 @@ fn route_attr_parts(n: &str, a: &Value, b: &Value) -> Vec<Part> {
             }
             Some(all)
         };
-        out.push(match (terms(&rx), terms(&ry)) {
-            (Some(p), Some(q)) if q.is_superset(&p) && p != q => {
-                (Class::Strengthening, format!("`@requires` of `{n}` tightened: more is required of a caller"))
+        match (terms(&rx), terms(&ry)) {
+            // The same conditions in another order (or split across attributes): not a change.
+            (Some(p), Some(q)) if p == q => {
+                out.push((Class::Neutral, format!("`@requires` of `{n}`: the same conditions, written differently")))
             }
-            (Some(p), Some(q)) if p.is_superset(&q) && p != q => {
-                (Class::Weakening, format!("`@requires` of `{n}` loosened: less is required of a caller"))
+            (Some(p), Some(q)) if q.is_superset(&p) => out
+                .push((Class::Strengthening, format!("`@requires` of `{n}` tightened: more is required of a caller"))),
+            (Some(p), Some(q)) if p.is_superset(&q) => {
+                out.push((Class::Weakening, format!("`@requires` of `{n}` loosened: less is required of a caller")))
             }
-            _ => (
+            _ => out.push((
                 Class::Unclassified,
                 format!("`@requires` of `{n}` changed in a way that isn't plainly looser or tighter"),
-            ),
-        });
+            )),
+        }
     }
-    let other = |v: &[String]| -> BTreeSet<String> { v.iter().filter(|t| !is_req(t)).cloned().collect() };
+    // The promise attributes are compared by `route_parts`; the route's text is still guarded.
+    let is_promise = |t: &String| {
+        ["concurrency", "delivery", "ordering", "cancel_safe"]
+            .iter()
+            .any(|p| t.trim_start().strip_prefix('@').is_some_and(|r| r.starts_with(p)))
+    };
+    let other =
+        |v: &[String]| -> BTreeSet<String> { v.iter().filter(|t| !is_req(t) && !is_promise(t)).cloned().collect() };
     if other(&x) != other(&y) {
         out.push((Class::Unclassified, format!("attributes of `{n}` changed")));
     }
@@ -1090,12 +1144,21 @@ fn surface_parts(a: &Value, b: &Value) -> Vec<Part> {
         match x.get(n) {
             None => out.push((Class::Additive, format!("route `{n}` added"))),
             Some(p) => {
+                let mut mine = Vec::new();
                 if p != o {
-                    out.extend(route_parts(n, p, o));
+                    mine.extend(route_parts(n, p, o));
                 }
                 if a["route_attrs"][n] != b["route_attrs"][n] {
-                    out.extend(route_attr_parts(n, &a["route_attrs"][n], &b["route_attrs"][n]));
+                    mine.extend(route_attr_parts(n, &a["route_attrs"][n], &b["route_attrs"][n]));
                 }
+                if a["route_effects"][n] != b["route_effects"][n] {
+                    mine.push((Class::Unclassified, format!("effects of `{n}` changed")));
+                }
+                // The guard: a route whose text changed but that produced no part is reported.
+                if mine.is_empty() && a["route_text"][n] != b["route_text"][n] {
+                    mine.push((Class::Unclassified, format!("route `{n}` changed outside what `assay diff` compares")));
+                }
+                out.extend(mine);
             }
         }
     }
@@ -1109,7 +1172,7 @@ fn surface_parts(a: &Value, b: &Value) -> Vec<Part> {
     for n in p.difference(&q) {
         out.push((Class::Breaking, format!("`{n}` no longer public")));
     }
-    let rest = keys_differing(a, b, &["ops", "public", "route_attrs"]);
+    let rest = keys_differing(a, b, &["ops", "public", "route_attrs", "route_effects", "route_text"]);
     if !rest.is_empty() {
         out.push((Class::Unclassified, format!("{} changed", rest.join(", "))));
     }
@@ -1165,7 +1228,7 @@ fn parts(kind: &str, a: &Value, b: &Value) -> Vec<Part> {
         "effects" => effects_parts(a, b),
         "rule" => rule_parts(a, b),
         "store" => store_parts(a, b),
-        "frame" => frame_parts(a, b, ""),
+        "frame" => frame_parts(a, b, "", false),
         "machine" => machine_parts(a, b),
         "surface" => surface_parts(a, b),
         _ => iface_parts(a, b),
@@ -1355,8 +1418,23 @@ fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Chan
                     // Its contents come from bound code and from the types it names, which
                     // aren't compared here: a change to either fails closed.
                     let mut used = BTreeSet::new();
-                    named_types(&b.value["ops"], &mut used);
-                    named_types(&a.value["ops"], &mut used);
+                    named_types(&b.value, &mut used);
+                    named_types(&a.value, &mut used);
+                    // Close it over the records a used type names, on both sides.
+                    let mut todo: Vec<String> = used.iter().cloned().collect();
+                    while let Some(t) = todo.pop() {
+                        let mut more = BTreeSet::new();
+                        for side in [base, head] {
+                            if let Some(e) = side.entries.get(&format!("item:{t}")) {
+                                named_types(&e.value, &mut more);
+                            }
+                        }
+                        for m in more {
+                            if used.insert(m.clone()) {
+                                todo.push(m);
+                            }
+                        }
+                    }
                     for t in used.iter().filter(|t| changed_types.contains(*t)) {
                         ps.push((
                             Class::Unclassified,

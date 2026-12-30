@@ -803,18 +803,30 @@ fn a_store_or_frame_change_is_classified_by_row() {
             "breaking",
         ),
         ("grain_added", "frame F { id: id, a: u32 }", "frame F @grain(id) { id: id, a: u32 }", "demo::F", "breaking"),
-        // The key is the `@key` column, or `id` when none is marked: moving it is breaking, and an
-        // explicit `@key` on `id` changes nothing.
-        ("key_added", "frame F { id: id, a: u32 }", "frame F { id: id, a: u32 @key }", "demo::F", "breaking"),
-        ("key_removed", "frame F { id: id, a: u32 @key }", "frame F { id: id, a: u32 }", "demo::F", "breaking"),
-        ("key_explicit_on_id", "frame F { id: id, a: u32 }", "frame F { id: id @key, a: u32 }", "demo::F", "neutral"),
-        ("key_implicit_on_id", "frame F { id: id @key, a: u32 }", "frame F { id: id, a: u32 }", "demo::F", "neutral"),
+        // A top-level frame has no implicit key: the `@key` columns are compared as a set.
+        ("key_added", "frame F { id: id, a: u32 }", "frame F { id: id, a: u32 @key }", "demo::F", "strengthening"),
+        ("key_removed", "frame F { id: id, a: u32 @key }", "frame F { id: id, a: u32 }", "demo::F", "weakening"),
+        (
+            "key_explicit_on_id",
+            "frame F { id: id, a: u32 }",
+            "frame F { id: id @key, a: u32 }",
+            "demo::F",
+            "strengthening",
+        ),
+        ("key_implicit_on_id", "frame F { id: id @key, a: u32 }", "frame F { id: id, a: u32 }", "demo::F", "weakening"),
         (
             "key_to_other_column",
             "frame F { id: id, token: id }",
             "frame F { id: id, token: id @key }",
             "demo::F",
-            "breaking",
+            "strengthening",
+        ),
+        (
+            "two_keys_lose_one",
+            "frame F { a: u32 @key, b: u32 @key }",
+            "frame F { a: u32 @key, b: u32 }",
+            "demo::F",
+            "weakening",
         ),
         (
             "unique_added",
@@ -824,7 +836,7 @@ fn a_store_or_frame_change_is_classified_by_row() {
             "strengthening",
         ),
         ("unique_removed", "frame F { id: id, a: u32 @unique }", "frame F { id: id, a: u32 }", "demo::F", "weakening"),
-        ("key_moved", "frame F { id: id @key, a: u32 }", "frame F { id: id, a: u32 @key }", "demo::F", "breaking"),
+        ("key_moved", "frame F { id: id @key, a: u32 }", "frame F { id: id, a: u32 @key }", "demo::F", "weakening"),
         (
             "table_col_added",
             STORE2,
@@ -867,6 +879,21 @@ fn a_store_or_frame_change_is_classified_by_row() {
             "store db: postgres {\n    frame orders { id: id, n: u32 }\n}\n",
             "demo::db",
             "neutral",
+        ),
+        // A store's table has an `id` key even when no `id` column is written (L1).
+        (
+            "table_implicit_id_column_written",
+            "store db: postgres {\n    frame orders { token: id }\n}\n",
+            "store db: postgres {\n    frame orders { id: id, token: id }\n}\n",
+            "demo::db",
+            "additive",
+        ),
+        (
+            "table_key_moved",
+            STORE2,
+            "store db: postgres {\n    frame orders { id: id, n: u32 @key }\n}\n",
+            "demo::db",
+            "breaking",
         ),
         ("open_changed", "frame F { id: id, .. }", "frame F { id: id }", "demo::F", "unclassified"),
     ];
@@ -1195,4 +1222,113 @@ fn either_kind_alone_decides_the_exit_status() {
         (class(&doc, "demo::api"), class(&doc, "demo::S"), status),
         ("breaking".into(), "additive".into(), Some(1))
     );
+}
+
+// ------------------------------------------------------------------ slice 2, second fix round (PR #16)
+
+/// R1: a top-level frame has no implicit key, so a `@key` change on it is never neutral.
+#[test]
+fn a_top_level_frames_key_change_is_never_neutral() {
+    let doc = classes_of("r1_id", "frame F { id: id @key, a: u32 }", "frame F { id: id, a: u32 }");
+    assert_class(&doc, "demo::F", "weakening");
+    assert!(change(&doc, "demo::F")["why"].as_str().unwrap().contains("`@key` removed from `id`"));
+    let doc = classes_of("r1_two", "frame F { a: u32 @key, b: u32 @key }", "frame F { a: u32 @key, b: u32 }");
+    assert_class(&doc, "demo::F", "weakening");
+    let doc = classes_of("r1_add", "frame F { id: id, a: u32 }", "frame F { id: id @key, a: u32 }");
+    assert_class(&doc, "demo::F", "strengthening");
+    // A store's table keeps the neutral row.
+    let doc = classes_of(
+        "r1_table",
+        "store db: postgres {\n    frame t { id: id @key, n: u32 }\n}\n",
+        "store db: postgres {\n    frame t { id: id, n: u32 }\n}\n",
+    );
+    assert_class(&doc, "demo::db", "neutral");
+}
+
+/// R2: a route's `effects`, and a surface's own `uses` and `effects`, are compared even when
+/// another route was added in the same change.
+#[test]
+fn a_routes_effects_and_a_surfaces_members_are_not_hidden_by_another_change() {
+    let s = |eff: &str, extra: &str| {
+        format!("surface api @public(A) {{ fn a(x: u32) -> u32 {{ effects {eff} }}\n{extra} }}\n")
+    };
+    let doc = classes_of("r2_effects", &s("net", ""), &s("net, fs.write", "fn b() -> u32"));
+    assert_class(&doc, "demo::api", "unclassified");
+    assert!(change(&doc, "demo::api")["why"].as_str().unwrap().contains("effects of `a` changed"));
+    let m =
+        |member: &str, extra: &str| format!("surface api @public(A) {{ {member}\nfn a(x: u32) -> u32\n{extra} }}\n");
+    let doc = classes_of("r2_uses", &m("uses X", ""), &m("uses X, Y", "fn b() -> u32"));
+    assert_class(&doc, "demo::api", "unclassified");
+    let doc = classes_of("r2_member_effects", &m("effects net", ""), &m("effects net, fs.write", "fn b() -> u32"));
+    assert_class(&doc, "demo::api", "unclassified");
+    // The per-route guard: a route's text changed, nothing else compared it.
+    let g = |tail: &str| format!("surface api @public(A) {{ fn a(x: u32) -> u32 {tail}\n}}\n");
+    let doc = classes_of("r2_guard", &g(""), &g("{ effects none }"));
+    assert_class(&doc, "demo::api", "unclassified");
+    // Formatting and comments alone stay neutral (no change at all).
+    let doc = classes_of("r2_format", &g(""), &g("// note"));
+    assert!(doc["changes"].as_array().unwrap().iter().all(|c| c["class"] == "neutral"), "{doc}");
+}
+
+/// R3: a record named only by another record a route names, or by a surface `param`, counts.
+#[test]
+fn a_nested_record_or_a_surface_param_marks_the_surface_unclassified() {
+    let n = |r: &str| {
+        format!(
+            "record Line {{ qty: u32 @range({r}) }}\nrecord Order {{ lines: List<Line> }}\nsurface api @public(A) {{ fn create(o: Order) -> u32 }}\n"
+        )
+    };
+    let doc = classes_of("r3_nested", &n("1..=100"), &n("1..=10"));
+    assert_class(&doc, "demo::Line", "strengthening");
+    assert_class(&doc, "demo::api", "unclassified");
+    let p = |r: &str| {
+        format!("record Cfg {{ n: u32 @range({r}) }}\nsurface api @public(A) {{ param c: Cfg\nfn a(x: u32) -> u32 }}\n")
+    };
+    let doc = classes_of("r3_param", &p("1..=100"), &p("1..=10"));
+    assert_class(&doc, "demo::api", "unclassified");
+}
+
+/// Nits: equal `@requires` term sets give no part, and a promise change is reported once.
+#[test]
+fn equal_requires_sets_are_no_change_and_a_promise_is_reported_once() {
+    let s = |r: &str| format!("surface api @public(A) {{ fn a(x: u32) -> u32 {r} }}\n");
+    let doc = classes_of("nit_req_order", &s("@requires(A && B)"), &s("@requires(B && A)"));
+    assert_class(&doc, "demo::api", "neutral");
+    let doc = classes_of("nit_promise", &s("@ordering(fifo)"), &s("@ordering(unordered)"));
+    let why = change(&doc, "demo::api")["why"].as_str().unwrap().to_string();
+    assert_eq!(why.matches("promises of `a`").count(), 1, "{why}");
+    assert!(!why.contains("attributes of `a` changed"), "{why}");
+}
+
+/// L2: the two indirect subjects on their own. A machine follows the store its `for` target
+/// names, and a store follows its tables: each is flagged by that code alone.
+#[test]
+fn a_machine_follows_its_store_and_a_store_follows_its_table() {
+    let spec = |bind: &str, cols: &str, trans: &str| {
+        format!(
+            "package demo\nenum S {{ A, B, C }}\nstore db: postgres {{\n    frame orders {{ id: id, n: u32{cols} }}\n}}\nmachine S for db.orders.n {{\n{trans}\n}}\nbind demo = rust(\"code\") {{\n    {bind}\n}}\n"
+        )
+    };
+    let run = |name: &str, bind: &str, file: &str, cols: (&str, &str), trans: (&str, &str)| {
+        let a = vec![
+            ("demo.assay", spec(bind, cols.0, trans.0)),
+            ("code/db.sql", "1".to_string()),
+            ("code/orders.rs", "1".to_string()),
+        ];
+        let mut b = vec![
+            ("demo.assay", spec(bind, cols.1, trans.1)),
+            ("code/db.sql", "1".to_string()),
+            ("code/orders.rs", "1".to_string()),
+        ];
+        b.iter_mut().filter(|(p, _)| p.ends_with(file)).for_each(|(_, t)| *t = "2".to_string());
+        let ar: Vec<(&str, &str)> = a.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        let br: Vec<(&str, &str)> = b.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        json(&fixture(name, &ar, &br), &["v1", "v2"]).0
+    };
+    // Only `db.sql` changes, `S` itself is unbound: the machine is flagged through its store.
+    let doc = run("l2_machine", "db = file(\"db.sql\")", "db.sql", ("", ""), ("A -> B\nB -> C", "A -> B"));
+    assert_eq!(change(&doc, "demo::S")["flagged"], true, "{doc}");
+    // Only `orders.rs` changes: the store is flagged through its table.
+    let doc = run("l2_store", "orders = file(\"orders.rs\")", "orders.rs", (", m: u32", ""), ("A -> B", "A -> B"));
+    assert_eq!(change(&doc, "demo::db")["flagged"], true, "{doc}");
 }
