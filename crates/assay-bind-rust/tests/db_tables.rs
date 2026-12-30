@@ -1,6 +1,6 @@
 //! Table-level database facts, read from SQL string literals in a real crate with rust-analyzer.
 //! The database clients are stub crates named `sqlx` and `redis` (no download): the binding knows
-//! a client by its package name. Prints `SKIPPED` where rust-analyzer isn't installed.
+//! a client by its package name. Fails where rust-analyzer isn't installed, unless `ASSAY_ALLOW_SKIP` is set.
 
 use assay_bind_rust::facts::extract;
 use std::collections::BTreeMap;
@@ -11,6 +11,7 @@ pub struct Pool;
 pub struct Tx;
 pub fn query(_sql: &str) -> Query { Query }
 pub fn connect(_url: &str) -> Pool { Pool }
+pub fn open(_path: &str) -> Pool { Pool }
 pub fn query_as<T>(_sql: &str) -> Query { Query }
 impl Query {
     pub fn bind<T>(self, _v: T) -> Query { self }
@@ -19,8 +20,8 @@ impl Query {
 }
 impl Pool {
     pub fn begin(&self) -> Tx { Tx }
-    pub fn raw(&self, _sql: &str) {}
-    pub fn exec(&self, _sql: &str) {}
+    pub fn execute_batch(&self, _sql: &str) {}
+    pub fn execute(&self, _sql: &str) {}
     pub fn exec2(&self, _a: &str, _b: &str) {}
 }
 impl Tx { pub fn commit(self) {} }
@@ -50,14 +51,32 @@ pub fn quoted(p: &Pool) { query(r#"INSERT INTO "Orders" VALUES (1)"#).execute(p)
 pub fn schema(p: &Pool) { query("UPDATE public.orders SET a = 1, b = 2").execute(p); }
 pub fn transaction(p: &Pool) { let tx = p.begin(); query("DELETE FROM stock").execute(p); tx.commit(); }
 pub fn connection_only(p: &Pool) { p.begin().commit(); }
-pub fn method_with_literal(p: &Pool) { p.raw("INSERT INTO outbox VALUES (1)"); }
-pub fn connected(sql: &str) { sqlx::connect("postgres://h/db").exec(sql); }
+pub fn method_with_literal(p: &Pool) { p.execute_batch("INSERT INTO outbox VALUES (1)"); }
+pub fn connected(sql: &str) { sqlx::connect("postgres://h/db").execute(sql); }
 pub fn second_literal(p: &Pool, sql: &str) { p.exec2(sql, "DELETE FROM x"); }
 pub fn not_sql(c: &redis::Con) { c.del("SELECT 1 FROM cache"); }
+pub struct App;
+impl App { pub fn conn(&self, _url: &str) -> Pool { Pool } }
+pub fn n1_application_head(a: &App, sql: &str) { a.conn("SELECT 1 FROM a").execute(sql); }
+pub fn n1_open_with_a_sql_looking_path(sql: &str) { sqlx::open("SELECT 1 FROM a").execute(sql); }
+pub fn not_the_query_argument(p: &Pool) { p.execute_batch(concat!("INSERT INTO ", "outbox VALUES (1)")); }
 pub fn bound_text(p: &Pool) { query("SELECT 1 FROM orders").bind("DELETE FROM everything").execute(p); }
 "##;
 
-const COARSE: [&str; 7] = ["schema", "formatted", "variable", "only_comment", "connected", "second_literal", "not_sql"];
+const COARSE: [&str; 12] = [
+    "schema",
+    "formatted",
+    "variable",
+    "only_comment",
+    "connected",
+    "second_literal",
+    "not_sql",
+    "n1_application_head",
+    "n1_open_with_a_sql_looking_path",
+    "merge",
+    "replace",
+    "not_the_query_argument",
+];
 
 /// Each function's effects, and the facts' notes.
 type Read = (BTreeMap<String, Vec<String>>, Vec<String>);
@@ -65,7 +84,12 @@ type Read = (BTreeMap<String, Vec<String>>, Vec<String>);
 fn effects_of(code: &str) -> Option<Read> {
     let ok = std::process::Command::new("rust-analyzer").arg("--version").output().is_ok_and(|o| o.status.success());
     if !ok {
-        eprintln!("SKIPPED: rust-analyzer isn't installed (`rustup component add rust-analyzer`)");
+        // A skip inside a passing test never shows in libtest's output: fail instead, unless the
+        // run says it can do without (`ASSAY_ALLOW_SKIP=1`).
+        assert!(
+            std::env::var_os("ASSAY_ALLOW_SKIP").is_some(),
+            "rust-analyzer isn't installed (`rustup component add rust-analyzer`); set ASSAY_ALLOW_SKIP=1 to skip this test"
+        );
         return None;
     }
     // Under the target directory, never in `/tmp` or the source tree.
@@ -121,8 +145,9 @@ fn sql_in_literals_gives_table_level_effects() {
     want("insert", &["db.write(orders)"]);
     want("update", &["db.write(orders.status)"]);
     want("delete", &["db.write(stock)"]);
-    want("merge", &["db.read(incoming)", "db.write(stock)"]);
-    want("replace", &["db.write(kv)"]);
+    // MERGE and REPLACE are outside the subset: any table.
+    want("merge", &["db"]);
+    want("replace", &["db"]);
     want("select", &["db.read(orders)", "db.read(stock)"]);
     // Runtime SQL stays coarse: any table.
     want("formatted", &["db"]);
@@ -144,6 +169,13 @@ fn sql_in_literals_gives_table_level_effects() {
     want("connected", &["db", "db.connect"]);
     want("second_literal", &["db"]);
     want("not_sql", &["db"]);
+    // N1: a chain whose first call isn't a SQL client's statement call is never silent; a path
+    // given to `open` isn't SQL.
+    want("n1_application_head", &["db"]);
+    want("n1_open_with_a_sql_looking_path", &["db", "db.connect"]);
+    // (A macro such as `query!` gives no fact at all: rust-analyzer's index has no function for
+    // it. `macro_lit` is unit-tested in `syntax.rs`.)
+    want("not_the_query_argument", &["db"]);
     // The coarse sites are named.
     for f in COARSE {
         let line = CODE.lines().position(|l| l.contains(&format!("fn {f}("))).unwrap() + 1;

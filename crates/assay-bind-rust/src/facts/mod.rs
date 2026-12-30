@@ -153,6 +153,16 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
             });
         }
     }
+    // The function each call position names, for reading a call chain's first call.
+    let callees: std::collections::HashMap<Pos, (String, String)> = d
+        .occurrences
+        .iter()
+        .filter(|o| !o.definition)
+        .filter_map(|o| {
+            let sym = scip::parse_symbol(&o.symbol)?;
+            sym.is_function().then(|| (o.start, (sym.path(), sym.name().to_string())))
+        })
+        .collect();
     // What each function refers to, and the effects it has itself.
     let mut seen = std::collections::HashSet::new();
     for o in d.occurrences.iter().filter(|o| !o.definition) {
@@ -169,8 +179,11 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
             }
         } else if sym.is_function() {
             for e in effects::of(&sym.path()) {
-                let found =
-                    if *e == "db" { database(syn, &sym.path(), sym.name(), o.start) } else { vec![e.to_string()] };
+                let found = if *e == "db" {
+                    database(syn, &callees, &sym.path(), sym.name(), o.start)
+                } else {
+                    vec![e.to_string()]
+                };
                 if found.len() == 1 && found[0] == "db" {
                     facts.notes.push(coarse_note(syn, &loc(o.start), &sym.shown(), o.start));
                 }
@@ -261,24 +274,33 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
 /// What a call into a database client does, from the SQL it was given:
 /// `db.read(t)` / `db.write(t)` for each table a literal names, nothing for the rest of a
 /// statement that did (`.bind(x)`, `.execute(&pool)`), `db.connect` for a call that only opens,
-/// commits or closes, and `db`, any table, for the rest (SQL built at runtime, a query builder,
-/// a literal the scanner can't read, a client that isn't SQL).
-fn database(syn: &syntax::Syntax, path: &str, name: &str, at: Pos) -> Vec<String> {
-    let call = syn.sql_at.get(&at).map(|&i| &syn.sql[i]);
-    if let Some(call) = call {
-        // A value bound to a placeholder isn't SQL, whatever it says. And only a SQL client's
-        // strings are SQL (a key of `redis`, a collection of `mongodb` aren't).
-        if !name.starts_with("bind") && speaks_sql(path, name) {
-            if let Some(access) = call.literal.as_deref().and_then(sql::scan) {
-                return access.iter().map(sql::Access::effect).collect();
+/// commits or closes, and `db`, any table, for the rest.
+///
+/// **Fail closed.** A fact is read only when the SQL is one string literal passed directly as the
+/// query argument of a known statement call of a SQL client, and the scanner understands it. A
+/// call chained on that statement is silent only when every call of the chain, from the first,
+/// belongs to a SQL client and the first is such a statement call. Anything else (a literal that
+/// isn't the query argument, `concat!`, `format!`, a const, a chain that starts at an application
+/// method, an `open("…")` whose literal is a path) is coarse `db`.
+fn database(
+    syn: &syntax::Syntax,
+    callees: &std::collections::HashMap<Pos, (String, String)>,
+    path: &str,
+    name: &str,
+    at: Pos,
+) -> Vec<String> {
+    if let Some(call) = syn.sql_at.get(&at).map(|&i| &syn.sql[i]) {
+        match statement_literal(path, name, call) {
+            Some(lit) => {
+                if let Some(access) = sql::scan(lit) {
+                    return access.iter().map(sql::Access::effect).collect();
+                }
             }
-        }
-        // A call on the statement a literal gave (`query("…").bind(x).execute(&pool)`): the
-        // statement's own tables. Only when the call at the head of the chain was given SQL the
-        // scanner read; `connect("url")?.execute(&sql)` is not that.
-        let head = call.head.and_then(|h| syn.sql_at.get(&h)).map(|&i| &syn.sql[i]);
-        if head.and_then(|h| h.literal.as_deref()).is_some_and(|l| sql::scan(l).is_some()) {
-            return Vec::new();
+            // Not a statement's own literal: a call on a statement a literal gave.
+            None if in_sql_client(path) && !CONNECTION.contains(&name) && chained_on_statement(syn, callees, call) => {
+                return Vec::new();
+            }
+            None => {}
         }
     }
     if CONNECTION.contains(&name) {
@@ -287,8 +309,65 @@ fn database(syn: &syntax::Syntax, path: &str, name: &str, at: Pos) -> Vec<String
     vec!["db".into()]
 }
 
-/// Whether the call is into a client whose string arguments are SQL.
-fn speaks_sql(path: &str, name: &str) -> bool {
+/// The literal of a call that is a statement call of a SQL client, when it is its query argument.
+fn statement_literal<'a>(path: &str, name: &str, call: &'a syntax::SqlCall) -> Option<&'a str> {
+    if speaks_sql(path, name) && is_statement(name) {
+        call.literal.as_deref()
+    } else {
+        None
+    }
+}
+
+/// A call chained on a statement: the first call of the chain is a statement call of a SQL client
+/// with a literal the scanner reads, and every call of the chain is the client's.
+fn chained_on_statement(
+    syn: &syntax::Syntax,
+    callees: &std::collections::HashMap<Pos, (String, String)>,
+    call: &syntax::SqlCall,
+) -> bool {
+    let Some(first) = call.chain.first() else { return false };
+    let lit = syn.sql_at.get(first).and_then(|&i| syn.sql[i].literal.as_deref());
+    callees.get(first).is_some_and(|(p, n)| speaks_sql(p, n) && is_statement(n))
+        && lit.and_then(sql::scan).is_some()
+        && call.chain.iter().all(|p| callees.get(p).is_some_and(|(cp, _)| in_sql_client(cp)))
+}
+
+/// The calls whose query argument is SQL: `query`, `execute`, `prepare`… (never `open`, `connect`
+/// or a method that takes a path, a URL or a name; `query_file!` takes a path).
+fn is_statement(name: &str) -> bool {
+    const STATEMENTS: &[&str] = &[
+        "query",
+        "query!",
+        "query_as",
+        "query_scalar",
+        "query_with",
+        "query_as_with",
+        "query_scalar_with",
+        "query_unchecked",
+        "query_row",
+        "query_map",
+        "query_and_then",
+        "query_one",
+        "query_opt",
+        "query_raw",
+        "execute",
+        "execute_batch",
+        "execute_raw",
+        "batch_execute",
+        "simple_query",
+        "prepare",
+        "prepare_cached",
+        "prepare_typed",
+        "raw_sql",
+        "sql_query",
+        "from_string",
+        "from_sql_and_values",
+    ];
+    STATEMENTS.contains(&name)
+}
+
+/// Whether the symbol is in a SQL client crate.
+fn in_sql_client(path: &str) -> bool {
     const SQL: &[&str] = &[
         "sqlx::",
         "sqlx_core::",
@@ -300,9 +379,14 @@ fn speaks_sql(path: &str, name: &str) -> bool {
         "deadpool_postgres::",
         "rusqlite::",
     ];
-    SQL.iter().any(|p| path.starts_with(p))
-        || (path.starts_with("diesel::") && name == "sql_query")
-        || (path.starts_with("sea_orm::") && matches!(name, "from_string" | "from_sql_and_values"))
+    SQL.iter().any(|p| path.starts_with(p)) || path.starts_with("diesel::") || path.starts_with("sea_orm::")
+}
+
+/// Whether the call is into a client whose string arguments are SQL.
+fn speaks_sql(path: &str, name: &str) -> bool {
+    in_sql_client(path)
+        && (!path.starts_with("diesel::") || name == "sql_query")
+        && (!path.starts_with("sea_orm::") || matches!(name, "from_string" | "from_sql_and_values"))
 }
 
 /// Calls into a client that touch no table: opening and closing connections and transactions.

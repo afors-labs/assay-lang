@@ -116,28 +116,35 @@ function's name, since its own modules move between releases:
 **Database tables.** A call into one of those clients is read for the SQL it is given, so the
 effect names the tables (reference §5.1):
 
-- A call with a **string literal** argument (`query("…")`, `conn.execute("…", p)`, `query!("…")`,
-  `r#"…"#`) given to a SQL client (`sqlx`, `postgres`, `tokio-postgres`, `deadpool-postgres`,
-  `rusqlite`, `diesel::sql_query`, `sea-orm`'s `Statement`) is scanned, case-insensitively, skipping
-  comments and string literals. The SQL is the first argument (the second of `Statement::from_string`);
-  if that isn't a literal the call is `db`, whatever other literals it has. The strings of
-  `mongodb`, `redis` and `sled` (keys, collections) are never scanned: those calls are `db`. `INSERT INTO t`,
-  `UPDATE t`, `DELETE FROM t`, `MERGE INTO t` and `REPLACE INTO t` are `db.write(t)`; `FROM t` and
-  `JOIN t` (also `USING t` of a `DELETE` or `MERGE`) are `db.read(t)`. `UPDATE t SET a = …` is
-  `db.write(t.a)`; every other column form (`INSERT INTO t (a, b)`) stays `db.write(t)`. Quoted names
-  (`"t"`, `` `t` ``, `[t]`) are read as written; unquoted ones are folded to lower case. A
-  **schema-qualified** name (`audit.orders`) is unreadable, so any table: schemas are not yet
-  supported. This is a scanner for those keywords, not a SQL parser.
-- The dialect isn't known, so text that one dialect would read differently from another is
-  unreadable: a `\` in a string, a `#`, a `--` not followed by white space, a nested `/*`, `/*! … */`.
-  So is a write keyword in a form the scanner doesn't fully know (`UPDATE LOW_PRIORITY t`,
-  `UPDATE a, b SET …`, `DELETE FROM a, b`, `SELECT … INTO t`, `REPLACE t …`, `MERGE` without `INTO`),
-  a `FROM` list it can't follow, and a name such as `U&"…"`.
+- **Reads a fact only from a call it fully understands.** The SQL must be **one string literal**
+  (`"…"`, `r#"…"#`, `&"…"`) passed **directly as the query argument** of a statement call of a SQL client
+  (`sqlx`, `postgres`, `tokio-postgres`, `deadpool-postgres`, `rusqlite`, `diesel::sql_query`,
+  `sea-orm`'s `Statement::from_string` / `from_sql_and_values`): `query`, `query_as`, `query_scalar`, `execute`,
+  `execute_batch`, `prepare`, `query_row`, … (the list is in `facts/mod.rs`, `is_statement`). Concatenation,
+  `concat!`, `format!`, a constant from elsewhere, a literal that isn't the query argument (the first
+  argument; the second of `Statement::from_string`), or a literal given to `open`, `connect` or a
+  `query_file!` macro (a path or a URL) is **`db`**. The strings of `mongodb`, `redis` and `sled` are never
+  scanned. The macros `query!` and friends give no fact at all today (the index has no function for a macro):
+  tracked separately.
+- **The scanner reads an accepted subset of SQL** (reference §5.1): one statement, plain
+  `SELECT … FROM … [JOIN …]`, `INSERT INTO t`, `UPDATE t SET col = <simple expression>, …`,
+  `DELETE FROM t`. `INSERT INTO t` and `UPDATE t` and `DELETE FROM t` are `db.write(t)`; `FROM t` and `JOIN t`
+  are `db.read(t)`. `UPDATE t SET a = …` is `db.write(t.a)`; every other column form (`INSERT INTO t (a, b)`,
+  `SET (a, b) = …`, `SET x.a = …`) stays `db.write(t)`. Quoted names (`"t"`: letters, digits, `_`) are read as
+  written; unquoted ones are folded to lower case. A word after a `.` is always a name.
+- **Anything outside the subset is unreadable, so any table:** `$` other than `$n`, `[`, backticks, `#`, `@`,
+  a backslash, `\r` and other control characters, `E'`/`N'`/`X'`/`U&` prefixes, non-ASCII outside strings and
+  comments, `WITH`, `MERGE`, `REPLACE`, `UNION`/`INTERSECT`/`EXCEPT`, `USING`, `INTO` outside `INSERT INTO`,
+  `RETURNING`, `ON CONFLICT`, `EXECUTE`, `PREPARE`, `COPY`, `TABLE`, DDL, `STRAIGHT_JOIN`, a modifier such as
+  `LOW_PRIORITY`, a clause word used as a column name, a subquery in `SET`, a schema-qualified name
+  (`audit.orders`: schemas are not yet supported), a table list the scanner can't follow, more than one
+  statement.
 - SQL **functions, procedures and triggers are out of scope**: `SELECT purge_orders() FROM a` is
   `db.read(a)`, and what the function's body does isn't seen.
 - The calls chained on that statement (`.bind(x)`, `.execute(&pool)`, `.fetch_all(&pool)`) add
-  nothing, and neither does a string given to `bind…` (a value, not SQL). That holds only when the
-  chain starts at the call that was given the SQL: `connect("postgres://…")?.execute(&sql)` is `db`.
+  nothing, and neither does a string given to `bind…` (a value, not SQL). That holds only when the first
+  call of the chain is a statement call of a SQL client whose literal was read, and every call of the chain is
+  a SQL client's: `connect("postgres://…")?.execute(&sql)` and `self.conn("…").execute(&sql)` are `db`.
 - Calls that only open or close (`begin`, `commit`, `rollback`, `connect`, `acquire`, `close`, `open`, …)
   and have no SQL are `db.connect`: not a table, allowed by any `effects` entry for `db`.
 - **Anything else stays `db`, any table, and fails closed:** SQL built at runtime (`format!`,
