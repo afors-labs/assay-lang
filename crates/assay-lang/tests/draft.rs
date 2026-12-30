@@ -183,6 +183,19 @@ fn a_planted_crate_is_drafted_with_what_the_spec_can_say_and_comments_for_the_re
     for hidden in ["internal", "private", "Private", "Crate", "Unreachable", "fn t("] {
         lacks(hidden);
     }
+    // What a `pub use` makes public is drafted, bound by the path outside code can write; what
+    // nothing re-exports isn't (D2 of the #4 review): the four re-export shapes.
+    has("record Thing {");
+    has("Thing = type(\"crate::api::Thing\")");
+    has("record Original {");
+    has("Original = type(\"crate::Public\")");
+    has("record Globbed {");
+    lacks("Globbed = ");
+    has("record Faced {");
+    has("Faced = type(\"crate::facade::Faced\")");
+    has("Behind = module(\"crate::facade\")");
+    has("fn faced_fn(n: i64) -> i64");
+    lacks("Buried");
     // A name the crate root re-exports needs no `bind` entry; one in a module does.
     has("record Exported {");
     lacks("Exported = ");

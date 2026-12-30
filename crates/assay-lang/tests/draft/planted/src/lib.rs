@@ -29,6 +29,55 @@ pub mod ghost;
 
 pub use hidden::Exported;
 
+/// Re-exported in four more ways than the root's own name, each of which makes a private
+/// module's items public (D2 of the #4 review).
+mod internal {
+    #[derive(Clone, Debug)]
+    pub struct Thing {
+        pub n: i64,
+    }
+    #[derive(Clone, Debug)]
+    pub struct Buried {
+        pub n: i64,
+    }
+}
+/// In a `pub` module that is not the root.
+pub mod api {
+    pub use crate::internal::Thing;
+}
+
+mod origin {
+    #[derive(Clone, Debug)]
+    pub struct Original {
+        pub n: i64,
+    }
+}
+/// Renamed at the root.
+pub use origin::Original as Public;
+
+mod bulk {
+    #[derive(Clone, Debug)]
+    pub struct Globbed {
+        pub n: i64,
+    }
+}
+/// A glob through `self`.
+pub use self::bulk::*;
+
+mod shelter {
+    pub mod behind {
+        #[derive(Clone, Debug)]
+        pub struct Faced {
+            pub n: i64,
+        }
+        pub fn faced_fn(n: i64) -> i64 {
+            n
+        }
+    }
+}
+/// The (`pub`) module itself, under another name: Rust refuses a private one.
+pub use shelter::behind as facade;
+
 /// A tuple struct has no named fields.
 #[derive(Clone, Debug)]
 pub struct Meters(pub f64, pub u32);
