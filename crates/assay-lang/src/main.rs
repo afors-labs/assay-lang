@@ -86,6 +86,8 @@ const USAGE: &str = "usage:
                                  draft_from_code, with the reference and codes as resources. A client config:
                                  {\"command\": \"assay\", \"args\": [\"mcp\", \"--root\", \"/path/to/project\"]}
       --root DIR                 the project directory every path must stay inside (default: .)
+      --pass-env NAME            let NAME through to the tools' child processes (repeatable); they
+                                 otherwise get only PATH, HOME, the toolchain and build settings
   assay fmt [file-or-dir]...     format .assay files in place (default: .)
       --check                    only list the files that would change; exit 1 if any
   assay explain <word>           explain a keyword, std function, attribute, effect or lint

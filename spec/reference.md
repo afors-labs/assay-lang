@@ -973,10 +973,17 @@ uses `/`; there is never an absolute path in the SARIF.
 
 ### 15.3 The MCP server
 
-`assay mcp [--root DIR]` serves the commands to an AI client over the Model Context Protocol, on
+`assay mcp [--root DIR] [--pass-env NAME]...` serves the commands to an AI client over the Model Context Protocol, on
 stdio: one JSON-RPC 2.0 message per line on stdin, replies on stdout, logs on stderr. There is no
 network listener. `--root` (default `.`) is the project directory; every path a client gives is
 relative to it.
+
+**Environment.** A tool's child process (and the cargo, rust-analyzer and generated test
+processes under it) starts with an empty environment, not the client's. It keeps only `PATH`,
+`HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN`, `CARGO_TARGET_DIR`, `CARGO_BUILD_JOBS`,
+`TMPDIR`, `LANG`, `LC_*` and `ASSAY_*`, and `ASSAY_CONFINE` is set by assay. `--pass-env NAME`
+(repeatable) lets one more variable through, for a build that needs it; the client can't add names
+itself. The CLI commands outside MCP mode keep the full environment.
 
 A client config, for any client that starts an MCP server from a command:
 

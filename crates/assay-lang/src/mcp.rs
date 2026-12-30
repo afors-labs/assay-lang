@@ -26,6 +26,7 @@
 use super::*;
 use crate::conform::{run_in_group, GroupError};
 use serde_json::{json, Value};
+use std::ffi::OsString;
 use std::io::{BufRead, Read, Write};
 use std::process::Command;
 use std::time::Duration;
@@ -36,9 +37,25 @@ const VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const CALL_LIMIT: Duration = Duration::from_secs(1800);
 /// The longest request line read; a longer one is refused and skipped.
 const MAX_LINE: usize = 16 << 20;
+/// The variables a child keeps: the toolchain, its build settings and the temp dir. The AI
+/// client's environment may hold API keys, so everything else is cleared before a child starts.
+const KEEP_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
+    "CARGO_TARGET_DIR",
+    "CARGO_BUILD_JOBS",
+    "TMPDIR",
+    "LANG",
+];
+/// Name prefixes a child keeps as well: the locale (`LC_*`) and assay's own settings (`ASSAY_*`).
+const KEEP_PREFIXES: &[&str] = &["LC_", "ASSAY_"];
 
 pub fn mcp(args: &[String]) -> ExitCode {
     let mut root = ".".to_string();
+    let mut pass_env: Vec<String> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -46,6 +63,13 @@ pub fn mcp(args: &[String]) -> ExitCode {
                 Some(v) if !v.starts_with("--") => root = v.clone(),
                 _ => {
                     eprintln!("--root needs a directory\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
+            "--pass-env" => match it.next() {
+                Some(v) if is_env_name(v) => pass_env.push(v.clone()),
+                _ => {
+                    eprintln!("--pass-env needs an environment variable name\n{USAGE}");
                     return ExitCode::from(2);
                 }
             },
@@ -70,7 +94,8 @@ pub fn mcp(args: &[String]) -> ExitCode {
         }
     };
     eprintln!("assay mcp: serving {} on stdio", root.display());
-    let server = Server { root, exe, limit: CALL_LIMIT };
+    let inherited: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let server = Server { root, exe, limit: CALL_LIMIT, inherited, pass_env };
     let mut out = std::io::stdout().lock();
     let mut input = std::io::stdin().lock();
     loop {
@@ -109,6 +134,30 @@ struct Server {
     exe: PathBuf,
     /// The most one tool call may run.
     limit: Duration,
+    /// The environment `assay mcp` was started with; a child gets only the allowed part of it.
+    inherited: Vec<(OsString, OsString)>,
+    /// The extra names `--pass-env` lets through to a child.
+    pass_env: Vec<String>,
+}
+
+/// Whether `v` can name an environment variable: non-empty, with no `=` or NUL.
+fn is_env_name(v: &str) -> bool {
+    !v.is_empty() && !v.starts_with("--") && !v.contains(['=', '\0'])
+}
+
+/// The part of `inherited` a child may see: the allow-list and the names `--pass-env` adds.
+fn child_env(inherited: &[(OsString, OsString)], pass_env: &[String]) -> Vec<(OsString, OsString)> {
+    inherited
+        .iter()
+        .filter(|(k, _)| {
+            k.to_str().is_some_and(|name| {
+                KEEP_ENV.contains(&name)
+                    || KEEP_PREFIXES.iter().any(|p| name.starts_with(p))
+                    || pass_env.iter().any(|p| p == name)
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 /// A JSON-RPC error: code and message.
@@ -406,7 +455,11 @@ impl Server {
     /// rust-analyzer don't outlive the call.
     fn spawn(&self, argv: &[String]) -> Result<(Option<i32>, String, String), String> {
         let mut cmd = Command::new(&self.exe);
-        cmd.args(argv).current_dir(&self.root).env("ASSAY_CONFINE", &self.root);
+        cmd.env_clear()
+            .envs(child_env(&self.inherited, &self.pass_env))
+            .args(argv)
+            .current_dir(&self.root)
+            .env("ASSAY_CONFINE", &self.root);
         match run_in_group(cmd, self.limit) {
             Ok(o) => Ok((
                 o.status.code(),
@@ -482,7 +535,64 @@ mod tests {
 
     fn server() -> Server {
         let root = std::env::temp_dir().canonicalize().unwrap();
-        Server { root, exe: PathBuf::from("assay"), limit: CALL_LIMIT }
+        Server { root, exe: PathBuf::from("assay"), limit: CALL_LIMIT, inherited: Vec::new(), pass_env: Vec::new() }
+    }
+
+    /// The `PATH` a test's child needs to find `sleep`, as the real server would have it.
+    fn path_var() -> (OsString, OsString) {
+        ("PATH".into(), std::env::var_os("PATH").unwrap_or_default())
+    }
+
+    #[test]
+    fn a_child_sees_only_the_allow_list_and_the_passed_names() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("assay-mcp-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A "tool" that prints two inherited variables, and the root it was confined to.
+        let script = dir.join("tool.sh");
+        std::fs::write(&script, "#!/bin/sh\nprintf '%s|%s' \"${SECRET_TOKEN-unset}\" \"${OTHER_KEY-unset}\"\n")
+            .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let inherited = vec![path_var(), ("SECRET_TOKEN".into(), "x".into()), ("OTHER_KEY".into(), "y".into())];
+        let run = |pass: &[&str]| {
+            let s = Server {
+                root: root.clone(),
+                exe: script.clone(),
+                limit: Duration::from_secs(30),
+                inherited: inherited.clone(),
+                pass_env: pass.iter().map(|p| p.to_string()).collect(),
+            };
+            s.spawn(&[]).unwrap().1
+        };
+        // Without --pass-env, neither variable reaches the child.
+        assert_eq!(run(&[]), "unset|unset");
+        // --pass-env lets exactly the named one through.
+        assert_eq!(run(&["SECRET_TOKEN"]), "x|unset");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_child_environment_is_the_allow_list_and_pass_env() {
+        let inherited: Vec<(OsString, OsString)> = vec![
+            ("PATH".into(), "/bin".into()),
+            ("LC_ALL".into(), "C".into()),
+            ("ASSAY_X".into(), "1".into()),
+            ("AWS_SECRET_ACCESS_KEY".into(), "k".into()),
+            ("ANTHROPIC_API_KEY".into(), "k".into()),
+        ];
+        let names =
+            |v: Vec<(OsString, OsString)>| v.into_iter().map(|(k, _)| k.into_string().unwrap()).collect::<Vec<_>>();
+        assert_eq!(names(child_env(&inherited, &[])), ["PATH", "LC_ALL", "ASSAY_X"]);
+        assert_eq!(
+            names(child_env(&inherited, &["ANTHROPIC_API_KEY".into()])),
+            ["PATH", "LC_ALL", "ASSAY_X", "ANTHROPIC_API_KEY"]
+        );
+        assert!(is_env_name("SECRET_TOKEN"));
+        assert!(!is_env_name(""));
+        assert!(!is_env_name("A=B"));
+        assert!(!is_env_name("--root"));
     }
 
     #[test]
@@ -526,7 +636,13 @@ mod tests {
         let script = dir.join("tool.sh");
         std::fs::write(&script, format!("#!/bin/sh\nsleep 600 &\necho $! > {}/pid\nwait\n", dir.display())).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let s = Server { root: dir.canonicalize().unwrap(), exe: script, limit: Duration::from_millis(500) };
+        let s = Server {
+            root: dir.canonicalize().unwrap(),
+            exe: script,
+            limit: Duration::from_millis(500),
+            inherited: vec![path_var()],
+            pass_env: Vec::new(),
+        };
         let r = s.spawn(&[]);
         assert!(r.is_err_and(|e| e.contains("stopped after")));
         let pid = std::fs::read_to_string(dir.join("pid")).unwrap().trim().to_string();
