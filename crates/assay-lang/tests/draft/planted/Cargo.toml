@@ -1,0 +1,9 @@
+[package]
+name = "planted"
+description = "A crate for the draft tests: a generic trait, a tuple struct and private items among the public ones"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Keeps this crate its own workspace root, even inside another checkout (a worktree).
+[workspace]

@@ -53,6 +53,7 @@ cargo build --release
 ./target/release/assay conform examples/pricing/options.assay   # what of the spec the Rust code has: conforms, planned or differs
 ./target/release/assay rules examples/concurrency/inventory.assay   # `rules` and `effects` against the code (needs rust-analyzer and rust-src)
 ./target/release/assay coverage examples/pricing/options.assay   # the code the spec doesn't cover, and what it does (--all: everything)
+./target/release/assay draft --from-code examples/pricing/rust --out pricing.assay   # a first spec for existing Rust code: public items, effects as comments, claims nothing
 ./target/release/assay test examples/pricing/options.assay   # emit, run, report (the crate from the `bind` block)
 ./target/release/assay test examples/pricing/options.assay --crate-dir examples/pricing/rust --seed 7   # explore
 ./target/release/assay test examples/pricing/options.assay --crate-dir examples/pricing/python   # the same checks, on pricing.py

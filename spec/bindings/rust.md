@@ -26,7 +26,7 @@ bind examples::pricing::options = rust("pricing/rust") {
 | `trait` | an `interface` or `external` | `Pricer = trait("pricing::Pricer")` |
 | `type` | a `record`, `enum`, `component` or `type` | `BlackScholes = type("pricing::models::Bs")` |
 | `function` | a sketch's `fn` | `categorise = function("categorise::core::categorise")` |
-| `module` | a `component` or `subsystem` (for code facts) | `checkout = module("shop::checkout")` |
+| `module` | a `component` or `subsystem` (for code facts); `assay conform` checks that the module exists and calls each operation as a function of it (`Net::ping(host)`); a component bound to a module can't `provides` an interface (`C003`); `module("crate")` is the crate root's own items, not its submodules' | `checkout = module("shop::checkout")` |
 | `file` | a `surface` | `graphql_schema = file("schema.graphql")` |
 
 Operations, fields and variants keep the spec's names.
@@ -112,6 +112,44 @@ references from covered functions, and a type reached brings its methods. A type
 doesn't name that implements an interface it does is reported with a hint: a component for it
 would bring it under the tests. `--all` lists every type, trait and function with its status;
 `--format json` gives the same as data.
+
+## Drafting a spec from code
+
+`assay draft --from-code DIR [--package NAME] [--out FILE.assay] [--force]` writes a first spec
+for a library crate (reference §13): the crate's public items, from its source, and the direct
+effects of each function, from the same facts as `assay rules`. `--package` picks a crate in a
+folder that holds several. The `bind` root is the crate's folder relative to the project, or to
+the spec's folder.
+
+| Code | Draft |
+|---|---|
+| a struct with named fields, deriving (or implementing) `Clone` and `Debug` | a `record` of its public fields; open (`..`) when it has private fields or a field with no spelling, which is a comment |
+| any other struct (tuple, no public fields, no `Clone` or `Debug`) | an opaque `type`, with a comment saying why |
+| an enum | an `enum`; a variant with no spelling is a comment; an enum without `Clone` and `Debug` is an opaque `type` |
+| `pub type A = T` | `type A = T`, opaque when `T` has no spelling |
+| a trait | an `interface` of the methods the tests could call: `&self`, numbers and `bool` by value, the rest by reference, an owned result. The others are comments with the reason |
+| a public module's free functions | a `component` named after the module, bound with `module(…)`, one operation each |
+| a type from `std` with no spelling here (`Duration`) | an opaque `type` bound to its path |
+| generic items, `Arc<T>`, `impl Trait`, `usize`, … | a comment with the Rust declaration and the bounds |
+
+Only items a user of the crate can name are written: `pub` ones in `pub` modules, or re-exported
+by a `pub use` at the root. Private, `pub(crate)` and test-only items are left out. Names that
+two modules share are prefixed by the module's.
+
+The draft reads the crate with rust-analyzer, which runs the crate's build scripts and proc
+macros, and runs `git rev-parse` and `git status` in the crate's folder for the header, so that
+folder's git configuration (for example `core.fsmonitor`) runs too: draft only code you would
+build. Text from the code that goes into a comment is put on one line, bind strings are escaped,
+the package name must be letters, digits, `-` and `_`, and the draft is parsed before it is
+written and refused (by the library as well as the command) if it holds anything but
+declarations and the `bind` block. Only the crate's own source is read: a `#[path]` that names a
+file outside the crate is skipped, with a comment that gives the attribute's value, never the
+machine's own path.
+
+Each function's direct effects are written as `// observed effects: net, clock` (`none` when the
+facts show none); a call through a function the code doesn't follow isn't included, so the
+comment says what was seen, not what is true. The draft has no `effects` lines for the author
+to inherit by accident.
 
 ## Type mapping
 

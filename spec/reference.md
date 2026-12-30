@@ -743,7 +743,8 @@ bind saleor = python("saleor") {
 A binding covers its package and every package under it (`bind saleor` binds
 `saleor::commerce` too). Each entry maps a name declared there to code; an entry naming
 something undeclared is an error (`N001`), and so is a kind that doesn't suit what it names
-(a `trait` for a record) or an argument the kind doesn't take (`C003`). Entry kinds
+(a `trait` for a record) or an argument the kind doesn't take (`C003`). A component bound with
+`module(…)` is a module, not a type, so it may not `provides` an interface (`C003`). Entry kinds
 (`function`, `trait`, `type`, `django_app`, `file`, …), what each may name and their options
 are defined by each language's binding document ([Rust](bindings/rust.md)); the root is
 relative to the project. Conformance is checked **up to equivalence**: any idiomatic shape that
@@ -752,8 +753,10 @@ variant and operation conforms, is planned (`C001`, at the `[check] unimplemente
 differs (`C004`, an error). A component or interface may carry `@unimplemented(info | warning |
 error)` after its name: its own planned findings, and those of its operations, are reported at
 that level instead of the project's, so a spec can run ahead of its code in one place and be strict
-in another. Any other value is an error (`N010`). A check that needs something planned is itself
-reported planned (§8.7), so a spec can run ahead of its code.
+in another. Any other value is an error (`N010`). A component bound with `module(…)` is checked
+as a module: the module has to exist (else the component is planned, `C001`), and each operation
+is called as a function of it (missing: planned; another shape: `C004`). A check that needs
+something planned is itself reported planned (§8.7), so a spec can run ahead of its code.
 
 The binding is the **code layer**. It maps names the spec declares to code, and everything it
 reads from the code (tables, columns, functions, imports) is used to check conformance, never
@@ -791,6 +794,16 @@ PERCENT of the `pub` types, traits and functions are covered or reached, and lis
 that are not. "`pub`" means effective visibility, above. Private and `pub(crate)` code never
 counts toward the percentage, covered or not; code with no `pub` items is 100%. Without a
 minimum, coverage is a report only.
+
+**Drafting** goes from code to a first spec (`assay draft --from-code DIR [--package NAME] [--out
+FILE.assay] [--force]`). It writes what the code publicly declares, in this syntax, with a `bind`
+block, so `assay check`, `assay fmt --check` and `assay conform` pass on the untouched draft. It
+is a starting point for a person to edit and claims nothing: no `rules`, laws or `effects` lines
+(what each function was seen to do directly is a comment, `// observed effects: net, clock`, for
+the author to promote), and a header comment says it is unreviewed and from which commit. Anything
+the language can't write is a comment or an opaque `type` that names the Rust type. With `--out`
+it refuses (exit 1) to touch a file that exists unless `--force` is given; it never edits a spec
+in place. How it reads Rust is in [the Rust binding](bindings/rust.md#drafting-a-spec-from-code).
 
 ## 14. Standard vocabulary (`std`)
 
@@ -856,7 +869,7 @@ can't be turned off.
 | `R003` | `@allow` without `because:` |
 | `P001` | `@delivery` without `send:` and one of `receive:` or `to:` naming operations, a `to:` operation taking what the send doesn't send, or `@ordering` without `@delivery` (§5.4) |
 | `C001` | declared but not in the code yet (planned) |
-| `C003` | a `bind` entry whose kind doesn't exist in its language or doesn't suit what it names, or whose argument the kind doesn't take; a binding language that doesn't exist |
+| `C003` | a `bind` entry whose kind doesn't exist in its language or doesn't suit what it names, or whose argument the kind doesn't take; a `module(…)` component that `provides`; a binding language that doesn't exist |
 | `C004` | the code has it, in a shape the tests can't use: a field of another type, an operation taking or returning something else, a component or record with fields the spec doesn't declare, an external requiring operations it doesn't declare |
 | `C005` | the code has more than the spec declares (an enum's other variants): a coverage note |
 

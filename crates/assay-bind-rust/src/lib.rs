@@ -18,6 +18,7 @@
 //! block gives its path ([`Options::paths`]).
 
 pub mod conform;
+pub mod draft;
 mod emit;
 pub mod facts;
 mod stubs;
@@ -38,6 +39,9 @@ pub struct Options {
     /// Names the `bind` block maps elsewhere: the spec's name and its Rust path
     /// (`("BlackScholes", "pricing::models::Bs")`). The rest are at the crate root.
     pub paths: Vec<(String, String)>,
+    /// Components bound with `module(…)`: the spec's name and the module's path. They aren't
+    /// types, so `assay conform` probes the module's import and each operation as a function.
+    pub modules: Vec<(String, String)>,
     /// What the code doesn't have yet (`assay conform`): an item by its short name, or one of
     /// its fields, variants or operations. Checks that need them are emitted as planned.
     pub planned: Vec<(String, Option<String>)>,
@@ -45,7 +49,7 @@ pub struct Options {
 
 impl Options {
     pub fn new(krate: impl Into<String>) -> Self {
-        Options { krate: krate.into(), paths: Vec::new(), planned: Vec::new() }
+        Options { krate: krate.into(), paths: Vec::new(), modules: Vec::new(), planned: Vec::new() }
     }
 
     /// `use` lines for the bound names: each path under the spec's name, so the code may name

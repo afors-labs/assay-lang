@@ -783,7 +783,14 @@ impl<'a> Code<'a> {
         {
             Some(("module", Some(path))) => {
                 let m = self.strip(path).to_string();
-                let inside = |module: &str| module == m || module.starts_with(&format!("{m}::"));
+                // The crate root is its own items, not its submodules' (as in `belongs`).
+                let inside = |module: &str| {
+                    if m.is_empty() {
+                        module.is_empty()
+                    } else {
+                        module == m || module.starts_with(&format!("{m}::"))
+                    }
+                };
                 (
                     fs.iter().enumerate().filter(|(_, f)| inside(&f.module)).map(|(i, _)| i).collect(),
                     self.facts.items.iter().filter(|i| inside(&i.module)).map(|i| i.id.clone()).collect(),
@@ -835,8 +842,12 @@ impl<'a> Code<'a> {
         }
     }
 
-    /// A bound path without its crate: `crate::a::B` and `pricing::a::B` are `a::B`.
+    /// A bound path without its crate: `crate::a::B` and `pricing::a::B` are `a::B`; the crate
+    /// itself (`crate`, `pricing`) is the root module, "".
     fn strip<'p>(&self, path: &'p str) -> &'p str {
+        if path == "crate" || path == self.facts.package {
+            return "";
+        }
         path.strip_prefix("crate::").or_else(|| path.strip_prefix(&format!("{}::", self.facts.package))).unwrap_or(path)
     }
 
