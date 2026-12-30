@@ -4,7 +4,7 @@
 //! crate's own build, and reports what rustc said against the spec.
 
 use super::*;
-use assay_bind_rust::conform::{classify, shim, shim_without, CompileError, Finding, Status};
+use assay_bind_rust::conform::{classify, row_tests, shim, shim_without, CompileError, Finding, Status};
 use assay_check::{Analysis, FileId};
 use assay_syntax::ast::{ItemKind, Member, Stmt};
 use std::collections::HashMap;
@@ -64,6 +64,17 @@ pub fn spec_locations(an: &Analysis, files: &[FileId]) -> Vec<SpecLoc> {
                 for s in stmts {
                     if let Stmt::Fn(sig) = s {
                         at(q(&sig.name.text), None, sig.name.span.start);
+                    }
+                }
+                continue;
+            }
+            // A store's frames: each has a row type in the code (`orders` → `OrdersRow`).
+            if let ItemKind::Store { frames, .. } = &item.kind {
+                for fr in frames {
+                    let rq = q(&assay_bind_rust::row_type(&fr.name.text));
+                    at(rq.clone(), None, fr.name.span.start);
+                    for fl in &fr.fields {
+                        at(rq.clone(), Some(fl.name.text.clone()), fl.name.span.start);
                     }
                 }
                 continue;
@@ -174,6 +185,11 @@ pub fn compare(l: &Lowered, dir: &Path, package: &str) -> Result<(Vec<String>, V
         findings.extend(found.into_iter().filter(|f| f.member.is_none() && f.status == Status::Planned));
         skip.extend(missing);
     }
+    // What a row says about its table, key and unique columns: asked of a row, in a test.
+    let rows: Vec<String> = findings.iter().map(|f| f.item.clone()).chain(skip).collect();
+    if let Some(code) = row_tests(&l.module, &opts, &rows) {
+        findings.extend(row_answers(dir, package, &code)?);
+    }
     Ok((items, findings))
 }
 
@@ -186,9 +202,37 @@ pub fn planned(findings: &[Finding]) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-/// Writes the shim crate beside the crate's build output, checks it, and returns the errors
-/// in the shim. An error in the crate itself stops here: it has to build first.
-fn compile(dir: &Path, package: &str, code: &str) -> Result<Vec<CompileError>, String> {
+/// Runs the row tests and reads what they print: a `Finding` for each answer that differs.
+fn row_answers(dir: &Path, package: &str, code: &str) -> Result<Vec<Finding>, String> {
+    let out = shim_crate(dir, package, code, &["test", "--lib", "--", "--nocapture", "--test-threads=1"])?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let found: Vec<Finding> = text
+        .lines()
+        // The test harness may have printed `test rowN ... ` on the same line first.
+        .filter_map(|l| l.split_once("ASSAY-ROW\t").map(|(_, rest)| rest))
+        .filter_map(|l| {
+            let mut p = l.splitn(3, '\t');
+            let (item, member, msg) = (p.next()?, p.next()?, p.next()?);
+            let own = assay_ir::short(item);
+            let message = match member {
+                "table" => format!("`{own}` {msg}"),
+                _ => format!("`{own}`: {msg}"),
+            };
+            Some(Finding { item: item.into(), member: Some(member.into()), status: Status::Differs, message })
+        })
+        .collect();
+    if !out.status.success() && found.is_empty() {
+        return Err(format!(
+            "the row tests failed to run:\n{}{}",
+            String::from_utf8_lossy(&out.stderr),
+            text.lines().filter(|l| l.contains("panicked")).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    Ok(found)
+}
+
+/// Writes the shim crate with `code` and runs `cargo args…` in it.
+fn shim_crate(dir: &Path, package: &str, code: &str, args: &[&str]) -> Result<std::process::Output, String> {
     let shim_dir = dir.join("target/assay/conform");
     std::fs::create_dir_all(shim_dir.join("src")).map_err(|e| format!("{}: {e}", shim_dir.display()))?;
     let mut deps = toml::map::Map::new();
@@ -217,11 +261,18 @@ fn compile(dir: &Path, package: &str, code: &str) -> Result<Vec<CompileError>, S
         write(shim_dir.join("Cargo.lock"), &lock)?;
     }
     let mut cmd = std::process::Command::new("cargo");
-    cmd.args(["check", "--message-format=json", "--manifest-path"]).arg(shim_dir.join("Cargo.toml"));
+    // The manifest goes after the subcommand, before any `--` the arguments carry.
+    cmd.arg(args[0]).arg("--manifest-path").arg(shim_dir.join("Cargo.toml")).args(&args[1..]);
     if std::env::var_os("CARGO_TARGET_DIR").is_none() {
         cmd.env("CARGO_TARGET_DIR", dir.join("target"));
     }
-    let out = cmd.output().map_err(|e| format!("cargo: {e}"))?;
+    cmd.output().map_err(|e| format!("cargo: {e}"))
+}
+
+/// Writes the shim crate beside the crate's build output, checks it, and returns the errors
+/// in the shim. An error in the crate itself stops here: it has to build first.
+fn compile(dir: &Path, package: &str, code: &str) -> Result<Vec<CompileError>, String> {
+    let out = shim_crate(dir, package, code, &["check", "--message-format=json"])?;
     let mut errors = Vec::new();
     let mut theirs = Vec::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {

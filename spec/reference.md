@@ -216,7 +216,10 @@ operation's), reported like any other (§8.7). `await` needs no listing: `async 
   the spec uses, each with **only the columns the spec uses**: the real table may have more.
   A table has an `id: id` key unless a column is marked `@key` (`token: id @key`). A column
   typed with another frame of the store refers to a row (`order: Order`,
-  `gift_cards: List<GiftCard>`) and compares equal to that row's key.
+  `gift_cards: List<GiftCard>`) and compares equal to that row's key. `assay conform` checks
+  each frame against its row type in the code (§13, and spec/bindings/rust.md for Rust): the
+  type, its columns and types, and its table name, key and `@unique` columns. A Rust row has
+  exactly the frame's columns, since the tests build one from them.
 - `frame Name @grain(variant) { field: T, .. }` at top level declares a table-shaped
   value: what one row means, its fields, and (`..`) whether other columns pass through. A
   table in a store may also end with `..`, so clauses can use columns not declared yet.
@@ -762,7 +765,10 @@ error)` after its name: its own planned findings, and those of its operations, a
 that level instead of the project's, so a spec can run ahead of its code in one place and be strict
 in another. Any other value is an error (`N010`). A component bound with `module(…)` is checked
 as a module: the module has to exist (else the component is planned, `C001`), and each operation
-is called as a function of it (missing: planned; another shape: `C004`). A check that needs
+is called as a function of it (missing: planned; another shape: `C004`). Each frame of a store
+is checked as a row: its type (`OrdersRow`) exists (else planned), each column is a field of the
+spec's type, the type implements `assay_runtime::Row`, and the row's table name, key and
+`@unique` columns are the spec's (otherwise `C004`). A check that needs
 something planned is itself reported planned (§8.7), so a spec can run ahead of its code.
 
 The binding is the **code layer**. It maps names the spec declares to code, and everything it

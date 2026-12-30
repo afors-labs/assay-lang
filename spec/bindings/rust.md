@@ -49,6 +49,19 @@ can break your own build. Each probe uses the code exactly as the emitted tests 
 | an external, implemented by a fake with the stubs' signatures | the trait has no such method | it requires methods the spec doesn't declare |
 | a component, built as the tests build it, and its `provides` | it doesn't implement the interface yet | it has other fields, or no `new`/`Default` where one is needed |
 | a record or enum is `Clone + Debug` | | it isn't |
+| a store's frame: its row type (`OrdersRow`) exists, and each column is read as `&x.col` | the type, or the field, is missing | a column has another type or is private |
+| a row built from its columns, `OrdersRow { col, … }` | | the struct has fields the frame doesn't declare |
+| a row type is `assay_runtime::Row` | | it doesn't implement it |
+| a row's `Row::TABLE`, `key()` and `unique()`, asked of a sample row (below) | | the table name differs, `key()` isn't the `@key` column (or `id`), or `unique()` doesn't name exactly the `@unique` columns |
+
+**Store rows.** The first three row probes work as for a record. `TABLE`, `key()` and `unique()`
+can't be probed by compiling: `key` and `unique` are methods that need a row, and a `const`
+can't call one or compare two strings on stable Rust. So after the probes pass, `assay conform`
+adds one `#[test]` per row to the same small crate (`cargo test --lib`), which builds a row with
+a distinct sample value in each column, asks it, and prints what differs from the spec; each
+shows as one `C004` naming the row and the answer. A row that already has a finding, or has a
+column of a type it can't make a sample for (a record, a `date`), or a key that isn't a
+string, `id` or integer column, gets the probes only.
 
 rustc stops at names it can't resolve before it checks types, so `assay conform` runs in passes:
 each leaves out what the last found missing, and every probe that mentions it. The stubs
