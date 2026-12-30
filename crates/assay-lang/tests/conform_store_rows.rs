@@ -156,3 +156,132 @@ fn a_missing_row_type_is_planned() {
     let (_, out) = conform(&dir);
     one(&out, "C001", &["`AuditRow` isn't in the code yet"]);
 }
+
+#[test]
+fn a_panicking_key_is_one_finding() {
+    // `key()` is still `todo!()`: that row has a finding, and conform neither aborts nor passes it.
+    let dir = plant(
+        "keypanic",
+        &[],
+        &[("fn key(&self) -> String {\n        self.sku.clone()", "fn key(&self) -> String {\n        todo!()")],
+    );
+    let (code, out) = conform(&dir);
+    assert_eq!(code, Some(1), "{out}");
+    one(&out, "C004", &["StockRow", "`key()` panicked", "not yet implemented"]);
+}
+
+#[test]
+fn a_panicking_unique_is_one_finding_even_beside_another_finding() {
+    // `unique()` panics on one row while another row differs: both are reported, each once.
+    let dir = plant(
+        "uniquepanic",
+        &[("id: id @key, order: id,", "id: id, order: id @key,")],
+        &[(
+            "vec![(\"idem_key\", format!(\"{:?}\", self.idem_key))]",
+            "{\n            let none: Option<u8> = None;\n            none.unwrap();\n            Vec::new()\n        }",
+        )],
+    );
+    let (code, out) = conform(&dir);
+    assert_eq!(code, Some(1), "{out}");
+    let f = findings(&out);
+    assert_eq!(f.len(), 2, "{out}");
+    assert!(f.iter().any(|l| l.contains("OutboxRow") && l.contains("`order`")), "{out}");
+    assert!(f.iter().any(|l| l.contains("OrdersRow") && l.contains("`unique()` panicked")), "{out}");
+}
+
+#[test]
+fn a_crate_without_the_runtime_gets_a_finding_not_an_abort() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("conform-store-rows").join("noruntime");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("code/src")).unwrap();
+    std::fs::write(dir.join("assay.toml"), "name = \"demo\"\nedition = \"0.1\"\n").unwrap();
+    std::fs::write(
+        dir.join("a.assay"),
+        "package examples::shop\n\nstore db: postgres {\n    frame stock { sku: id @key, available: i64 }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("bind.rust.assay"), "package examples::shop\n\nbind examples::shop = rust(\"code\") {}\n")
+        .unwrap();
+    std::fs::write(
+        dir.join("code/Cargo.toml"),
+        "[package]\nname = \"shop\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("code/src/lib.rs"),
+        "#[derive(Clone, Debug)]\npub struct StockRow {\n    pub sku: String,\n    pub available: i64,\n}\n",
+    )
+    .unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_assay"))
+        .args(["conform", "a.assay"])
+        .current_dir(&dir)
+        .env("CARGO_TARGET_DIR", Path::new(env!("CARGO_TARGET_TMPDIR")).join("conform-store-rows-target"))
+        .output()
+        .unwrap();
+    let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    one(&out, "C004", &["StockRow", "doesn't depend on `assay-runtime`"]);
+}
+
+#[test]
+fn the_enum_decimal_and_unique_column_is_asked() {
+    // Only `orders` has an enum, a decimal alias and a `@unique` column: dropping its `@unique`
+    // shows its row test runs (the other plants use rows of strings, integers and bools).
+    let dir = plant("ordersunique", &[("idem_key: string @unique", "idem_key: string")], &[]);
+    let (code, out) = conform(&dir);
+    assert_eq!(code, Some(1), "{out}");
+    one(&out, "C004", &["OrdersRow", "unique", "idem_key"]);
+}
+
+#[test]
+fn two_unique_columns_are_compared_as_a_set() {
+    let dir = plant("twounique", &[("customer: id, state", "customer: id @unique, state")], &[]);
+    let (code, out) = conform(&dir);
+    assert_eq!(code, Some(1), "{out}");
+    one(&out, "C004", &["OrdersRow", "unique", "customer", "idem_key"]);
+}
+
+#[test]
+fn an_integer_key_is_asked() {
+    // `available` (an `i64`) is the key in the spec; the row's `key()` is its `sku`.
+    let dir = plant("intkey", &[("sku: id @key, available: i64", "sku: id, available: i64 @key")], &[]);
+    let (code, out) = conform(&dir);
+    assert_eq!(code, Some(1), "{out}");
+    one(&out, "C004", &["StockRow", "key", "`available`"]);
+}
+
+#[test]
+fn a_date_column_is_sampled_so_its_key_is_asked() {
+    // `audit` has a `date` column and a row whose `key()` is wrong. It used to be left out.
+    let dir = plant(
+        "datecol",
+        &[("    frame stock {", "    frame audit { id: id @key, at: date }\n    frame stock {")],
+        &[(
+            "/// A row of `db.stock`.",
+            "#[derive(Clone, Debug, PartialEq)]\npub struct AuditRow {\n    pub id: String,\n    pub at: assay_runtime::Date,\n}\n\nimpl Row for AuditRow {\n    const TABLE: &'static str = \"audit\";\n    fn key(&self) -> String {\n        \"wrong\".into()\n    }\n    fn column(&self, _: &str) -> Option<String> {\n        None\n    }\n}\n\n/// A row of `db.stock`.",
+        )],
+    );
+    let (code, out) = conform(&dir);
+    assert_eq!(code, Some(1), "{out}");
+    one(&out, "C004", &["AuditRow", "key", "wrong"]);
+    assert!(!out.contains("not checked"), "{out}");
+}
+
+#[test]
+fn a_key_that_never_returns_is_stopped() {
+    let dir = plant(
+        "hang",
+        &[],
+        &[(
+            "fn key(&self) -> String {\n        self.sku.clone()",
+            "fn key(&self) -> String {\n        loop {\n            std::hint::spin_loop();\n        }",
+        )],
+    );
+    std::fs::write(dir.join("assay.toml"), "name = \"demo\"\nedition = \"0.1\"\n\n[check]\nconform_timeout = 20\n")
+        .unwrap();
+    let started = std::time::Instant::now();
+    let (code, out) = conform(&dir);
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.contains("conform_timeout"), "{out}");
+    assert!(started.elapsed().as_secs() < 150, "{out}");
+}

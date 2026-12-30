@@ -8,6 +8,7 @@ use assay_bind_rust::conform::{classify, row_tests, shim, shim_without, CompileE
 use assay_check::{Analysis, FileId};
 use assay_syntax::ast::{ItemKind, Member, Stmt};
 use std::collections::HashMap;
+use std::time::Duration;
 
 /// Where an item, or one of its members, is declared.
 pub struct SpecLoc {
@@ -172,7 +173,7 @@ pub fn compare(l: &Lowered, dir: &Path, package: &str) -> Result<(Vec<String>, V
     let mut findings: Vec<Finding> = Vec::new();
     for _ in 0..4 {
         let s = shim_without(&l.module, &opts, &skip);
-        let found = classify(&s, &compile(dir, package, &s.code)?);
+        let found = classify(&s, &compile(dir, package, &s.code, l.conform_timeout)?);
         let missing: Vec<String> = found
             .iter()
             .filter(|f| f.member.is_none() && f.status == Status::Planned)
@@ -186,9 +187,15 @@ pub fn compare(l: &Lowered, dir: &Path, package: &str) -> Result<(Vec<String>, V
         skip.extend(missing);
     }
     // What a row says about its table, key and unique columns: asked of a row, in a test.
-    let rows: Vec<String> = findings.iter().map(|f| f.item.clone()).chain(skip).collect();
-    if let Some(code) = row_tests(&l.module, &opts, &rows) {
-        findings.extend(row_answers(dir, package, &code)?);
+    // Only what makes a row unusable leaves it out (not a note about its enum: C005).
+    let rows: Vec<String> =
+        findings.iter().filter(|f| f.status != Status::More).map(|f| f.item.clone()).chain(skip).collect();
+    let (code, left_out) = row_tests(&l.module, &opts, &rows);
+    for note in left_out {
+        eprintln!("note: {note}");
+    }
+    if let Some(code) = code {
+        findings.extend(row_answers(dir, package, &code, l.conform_timeout)?);
     }
     Ok((items, findings))
 }
@@ -203,8 +210,8 @@ pub fn planned(findings: &[Finding]) -> Vec<(String, Option<String>)> {
 }
 
 /// Runs the row tests and reads what they print: a `Finding` for each answer that differs.
-fn row_answers(dir: &Path, package: &str, code: &str) -> Result<Vec<Finding>, String> {
-    let out = shim_crate(dir, package, code, &["test", "--lib", "--", "--nocapture", "--test-threads=1"])?;
+fn row_answers(dir: &Path, package: &str, code: &str, limit: Duration) -> Result<Vec<Finding>, String> {
+    let out = shim_crate(dir, package, code, &["test", "--lib", "--", "--nocapture", "--test-threads=1"], limit)?;
     let text = String::from_utf8_lossy(&out.stdout);
     let found: Vec<Finding> = text
         .lines()
@@ -232,7 +239,16 @@ fn row_answers(dir: &Path, package: &str, code: &str) -> Result<Vec<Finding>, St
 }
 
 /// Writes the shim crate with `code` and runs `cargo args…` in it.
-fn shim_crate(dir: &Path, package: &str, code: &str, args: &[&str]) -> Result<std::process::Output, String> {
+///
+/// Cargo runs in its own process group, and a run that takes longer than `limit` is killed with
+/// everything it started (a `key()` that never returns is a test binary, not cargo), and is an error.
+fn shim_crate(
+    dir: &Path,
+    package: &str,
+    code: &str,
+    args: &[&str],
+    limit: Duration,
+) -> Result<std::process::Output, String> {
     let shim_dir = dir.join("target/assay/conform");
     std::fs::create_dir_all(shim_dir.join("src")).map_err(|e| format!("{}: {e}", shim_dir.display()))?;
     let mut deps = toml::map::Map::new();
@@ -266,13 +282,54 @@ fn shim_crate(dir: &Path, package: &str, code: &str, args: &[&str]) -> Result<st
     if std::env::var_os("CARGO_TARGET_DIR").is_none() {
         cmd.env("CARGO_TARGET_DIR", dir.join("target"));
     }
-    cmd.output().map_err(|e| format!("cargo: {e}"))
+    run_limited(cmd, limit, args[0])
+}
+
+/// Runs `cmd`, killing its process group if it takes longer than `limit`.
+fn run_limited(mut cmd: std::process::Command, limit: Duration, what: &str) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let mut child = cmd.spawn().map_err(|e| format!("cargo: {e}"))?;
+    let group = child.id();
+    let drain = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out = drain(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+    let err = drain(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait().map_err(|e| format!("cargo: {e}"))? {
+            Some(s) => break s,
+            None if start.elapsed() > limit => {
+                // Only the group this started: its pid is the group's id.
+                let _ = std::process::Command::new("kill").args(["-KILL", "--", &format!("-{group}")]).status();
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "`cargo {what}` on the conform probe crate took more than {} s and was stopped. Something in the \
+                     crate may not return (a `key()` or `unique()` that loops?), or the build is just big: \
+                     `[check] conform_timeout = SECONDS` in assay.toml sets the limit",
+                    limit.as_secs()
+                ));
+            }
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
 }
 
 /// Writes the shim crate beside the crate's build output, checks it, and returns the errors
 /// in the shim. An error in the crate itself stops here: it has to build first.
-fn compile(dir: &Path, package: &str, code: &str) -> Result<Vec<CompileError>, String> {
-    let out = shim_crate(dir, package, code, &["check", "--message-format=json"])?;
+fn compile(dir: &Path, package: &str, code: &str, limit: Duration) -> Result<Vec<CompileError>, String> {
+    let out = shim_crate(dir, package, code, &["check", "--message-format=json"], limit)?;
     let mut errors = Vec::new();
     let mut theirs = Vec::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {

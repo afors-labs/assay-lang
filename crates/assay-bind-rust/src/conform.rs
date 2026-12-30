@@ -262,9 +262,15 @@ fn row_probes(w: &mut W, _st: &StoreDef, t: &TableDef, q: &str) {
 }
 
 /// A value for a column of type `t`, distinct for each `n`, as a Rust expression; `None` if
-/// this can't write one (a record, a date).
+/// this can't write one (an enum with no plain variant, an opaque type).
 fn sample(m: &Module, t: &TypeRef, col: &str, n: usize) -> Option<String> {
+    sample_at(m, t, col, n, 0)
+}
+
+fn sample_at(m: &Module, t: &TypeRef, col: &str, n: usize, depth: usize) -> Option<String> {
     Some(match &t.ty {
+        // A relation column is the related row's key, as text.
+        Type::Row { .. } => format!("{col:?}.to_string()"),
         Type::Prim { name } => match name.as_str() {
             "string" | "id" => format!("{col:?}.to_string()"),
             "i32" | "i64" | "u32" | "u64" => format!("{}", n + 1),
@@ -272,6 +278,7 @@ fn sample(m: &Module, t: &TypeRef, col: &str, n: usize) -> Option<String> {
             "bool" => "true".into(),
             "decimal" => format!("assay_runtime::Dec::new({}, 0)", n + 1),
             "bytes" => "Vec::new()".into(),
+            "date" => "assay_runtime::Date::ymd(2000, 1, 1).expect(\"a date\")".into(),
             _ => return None,
         },
         Type::Option { .. } => "None".into(),
@@ -282,6 +289,14 @@ fn sample(m: &Module, t: &TypeRef, col: &str, n: usize) -> Option<String> {
                 TypeBody::Enum { variants } => {
                     let v = variants.iter().find(|v| v.fields.is_empty() && v.values.is_empty())?;
                     format!("{}::{}", short(name), ident(&v.name))
+                }
+                // The record's own Build probe guarantees exactly these public fields.
+                TypeBody::Record { fields, open: false } if depth < 4 => {
+                    let fs: Option<Vec<String>> = fields
+                        .iter()
+                        .map(|f| Some(format!("{}: {}", ident(&f.name), sample_at(m, &f.ty, &f.name, n, depth + 1)?)))
+                        .collect();
+                    format!("{} {{ {} }}", short(name), fs?.join(", "))
                 }
                 _ => return None,
             }
@@ -295,40 +310,94 @@ fn sample(m: &Module, t: &TypeRef, col: &str, n: usize) -> Option<String> {
 /// `const` can't call a trait method or compare two strings on stable Rust. So this is a crate
 /// with one `#[test]` per row that builds one (each column a distinct sample value) and prints a
 /// line `ASSAY-ROW\titem\tmember\tmessage` for each answer that differs from the spec. A row
-/// whose probes found something (`skip`, qualified names), or one with a column this can't make
-/// a sample for, is left out.
-pub fn row_tests(m: &Module, o: &Options, skip: &[String]) -> Option<String> {
+/// whose probes found something (`skip`, qualified names) is left out, and so is one with a
+/// column this can't make a sample for: the second list says which, and why.
+pub fn row_tests(m: &Module, o: &Options, skip: &[String]) -> (Option<String>, Vec<String>) {
+    let mut left_out = Vec::new();
     let skip: Vec<String> = skip.iter().map(|q| short(q).to_string()).collect();
     let mut w = W { d: Defs::new(m), code: String::new(), probes: Vec::new(), n: 0, skip, modules: Vec::new() };
     prelude(&mut w, m, o);
+    w.code.push_str(
+        "fn assay_ask<T>(f: impl FnOnce() -> T) -> Result<T, String> {\n    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| {\n        e.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| e.downcast_ref::<String>().cloned()).unwrap_or_else(|| \"a panic\".into())\n    })\n}\n\n",
+    );
     let mut any = false;
     for (n, (_, t, q)) in row_items(m).into_iter().enumerate() {
         let name = short(&q).to_string();
         let Some(key) = t.columns.iter().position(|c| c.name == t.key) else { continue };
-        let samples: Option<Vec<String>> = t
+        if w.skip.contains(&name) {
+            continue;
+        }
+        let mut why = None;
+        let samples: Vec<String> = t
             .columns
             .iter()
             .enumerate()
-            .map(|(i, c)| Some(format!("{}: {}", ident(&c.name), sample(m, &c.ty, &c.name, i)?)))
+            .filter_map(|(i, c)| match sample(m, &c.ty, &c.name, i) {
+                Some(s) => Some(format!("{}: {s}", ident(&c.name))),
+                None => {
+                    why.get_or_insert(format!("column `{}` has a type this can't write a value for", c.name));
+                    None
+                }
+            })
             .collect();
-        let Some(samples) = samples else { continue };
+        if let Some(why) = why {
+            left_out.push(format!("`{name}`: table, key and unique not checked: {why}"));
+            continue;
+        }
         // The key as text: the string itself, or the number.
         let expect = match &t.columns[key].ty.ty {
             Type::Prim { name } if name == "string" || name == "id" => format!("{:?}.to_string()", t.key),
             Type::Prim { name } if ["i32", "i64", "u32", "u64"].contains(&name.as_str()) => {
                 format!("\"{}\".to_string()", key + 1)
             }
-            _ => continue,
+            _ => {
+                left_out.push(format!(
+                    "`{name}`: table, key and unique not checked: its key `{}` isn't a string, id or integer",
+                    t.key
+                ));
+                continue;
+            }
         };
         let mut unique: Vec<&str> = t.columns.iter().filter(|c| c.unique).map(|c| c.name.as_str()).collect();
         unique.sort();
+        let list = unique.iter().map(|u| format!("{u:?}")).collect::<Vec<_>>().join(", ");
+        // Each answer is asked inside `catch_unwind`: a row whose `key()` panics (a `todo!()`)
+        // is one finding for that row, never an aborted run or a silent pass.
         let text = format!(
-            "#[test]\nfn row{n}() {{\n    use assay_runtime::Row;\n    let row = {name} {{ {} }};\n    let say = |member: &str, msg: String| println!(\"ASSAY-ROW\\t{q}\\t{{member}}\\t{{msg}}\");\n    if <{name} as Row>::TABLE != {:?} {{\n        say(\"table\", format!(\"its table is `{{}}`; the spec says `{}`\", <{name} as Row>::TABLE));\n    }}\n    if row.key() != {expect} {{\n        say(\"key\", format!(\"its key is not the column `{}`: `key()` gave {{:?}}\", row.key()));\n    }}\n    let mut unique: Vec<&str> = row.unique().into_iter().map(|(c, _)| c).collect();\n    unique.sort();\n    let want: Vec<&str> = vec![{}];\n    if unique != want {{\n        say(\"unique\", format!(\"its `unique()` names {{unique:?}}; the spec's `@unique` columns are {{want:?}}\"));\n    }}\n}}\n",
-            samples.join(", "),
-            t.name,
-            t.name,
-            t.key,
-            unique.iter().map(|u| format!("{u:?}")).collect::<Vec<_>>().join(", "),
+            r#"#[test]
+fn row{n}() {{
+    use assay_runtime::Row;
+    let row = {name} {{ {fields} }};
+    let say = |member: &str, msg: String| println!("ASSAY-ROW\t{q}\t{{member}}\t{{msg}}");
+    match assay_ask(|| <{name} as Row>::TABLE) {{
+        Ok(t) if t != {table:?} => say("table", format!("its table is `{{t}}`; the spec says `{table}`")),
+        Ok(_) => {{}}
+        Err(p) => say("table", format!("`Row::TABLE` panicked: {{p}}")),
+    }}
+    match assay_ask(|| row.key()) {{
+        Ok(k) if k != {expect} => say("key", format!("its key is not the column `{key}`: `key()` gave {{k:?}}")),
+        Ok(_) => {{}}
+        Err(p) => say("key", format!("`key()` panicked: {{p}}")),
+    }}
+    match assay_ask(|| {{
+        let mut u: Vec<String> = row.unique().into_iter().map(|(c, _)| c.to_string()).collect();
+        u.sort();
+        u
+    }}) {{
+        Ok(u) => {{
+            let want: Vec<&str> = vec![{list}];
+            let want: Vec<String> = want.into_iter().map(String::from).collect();
+            if u != want {{
+                say("unique", format!("its `unique()` names {{u:?}}; the spec's `@unique` columns are {{want:?}}"));
+            }}
+        }}
+        Err(p) => say("unique", format!("`unique()` panicked: {{p}}")),
+    }}
+}}
+"#,
+            fields = samples.join(", "),
+            table = t.name,
+            key = t.key,
         );
         if w.skipped(&q, &text) {
             continue;
@@ -336,7 +405,7 @@ pub fn row_tests(m: &Module, o: &Options, skip: &[String]) -> Option<String> {
         w.code.push_str(&text);
         any = true;
     }
-    any.then_some(w.code)
+    (any.then_some(w.code), left_out)
 }
 
 fn type_probes(w: &mut W, t: &TypeDef) {
@@ -658,7 +727,8 @@ pub fn classify(shim: &Shim, errors: &[CompileError]) -> Vec<Finding> {
             }
             (ProbeKind::Build, "E0063") => (None, Status::Differs, format!("`{own}` has fields the spec doesn't declare, so the tests can't build one ({})", e.message)),
             (ProbeKind::Build, "E0046") => (None, Status::Differs, format!("`{own}` requires operations the spec doesn't declare, so the tests' recording fake can't implement it ({})", e.message)),
-            (ProbeKind::RowImpl, "E0277") => (None, Status::Differs, format!("`{own}` doesn't implement `assay_runtime::Row`: the store reads and writes its rows through it")),
+            (ProbeKind::RowImpl, c) if MISSING.contains(&c) => (None, Status::Differs, format!("`{own}` can't implement `assay_runtime::Row`: the crate doesn't depend on `assay-runtime` (add it to the crate's `[dependencies]`)")),
+            (ProbeKind::RowImpl, "E0277") => (None, Status::Differs, format!("`{own}` doesn't implement `assay_runtime::Row`: the store reads and writes its rows through it, so (as for `Clone + Debug`) it can't wait")),
             (ProbeKind::Exhaustive, "E0004") => (None, Status::More, format!("`{own}` has variants the spec doesn't declare ({})", e.message)),
             (ProbeKind::Derives, "E0277") => (None, Status::Differs, format!("`{own}` must implement `Clone` and `Debug`: the tests copy and print values")),
             (ProbeKind::Field, "E0616") => (probe.member.clone(), Status::Differs, format!("`{own}`'s field `{}` is private: the tests read it", probe.member.as_deref().unwrap_or("?"))),

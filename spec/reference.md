@@ -50,7 +50,8 @@ matrix and tensor types with symbolic dimensions.
   yet are reported (§5.2); a component or interface can set its own level with
   `@unimplemented(info | warning | error)` (§13). `coverage_min = N` (a number from 0 to 100,
   default none) makes `assay coverage` fail when less than N% of the code's public items are
-  covered or reached (§13). A `coverage_min` out of range is an error (`E002`).
+  covered or reached (§13). A `coverage_min` out of range is an error (`E002`). `conform_timeout = SECONDS` (default
+  300) limits each cargo build or run of the probe crate that `assay conform` makes (§13).
 - Paths use `::`, as in `saleor::commerce`. Members use `.`, as in `m.spot` and
   `db.Order.status`. `std` is always available.
 - **Imports:** `use saleor::inventory::warehouse` brings one item into scope,
@@ -218,8 +219,10 @@ operation's), reported like any other (§8.7). `await` needs no listing: `async 
   typed with another frame of the store refers to a row (`order: Order`,
   `gift_cards: List<GiftCard>`) and compares equal to that row's key. `assay conform` checks
   each frame against its row type in the code (§13, and spec/bindings/rust.md for Rust): the
-  type, its columns and types, and its table name, key and `@unique` columns. A Rust row has
-  exactly the frame's columns, since the tests build one from them.
+  type, its columns and types, and its table name, key and `@unique` columns. The
+  database table may have more columns; the Rust row may not, even for a frame that ends with
+  `..`, because the tests build a row from the frame's columns. A table has one key: two `@key`
+  columns on a frame are an error (`N011`).
 - `frame Name @grain(variant) { field: T, .. }` at top level declares a table-shaped
   value: what one row means, its fields, and (`..`) whether other columns pass through. A
   table in a store may also end with `..`, so clauses can use columns not declared yet.
@@ -758,7 +761,7 @@ something undeclared is an error (`N001`), and so is a kind that doesn't suit wh
 (`function`, `trait`, `type`, `django_app`, `file`, …), what each may name and their options
 are defined by each language's binding document ([Rust](bindings/rust.md)); the root is
 relative to the project. Conformance is checked **up to equivalence**: any idiomatic shape that
-satisfies the spec conforms. `assay conform` compares the spec with the code: each item, field,
+satisfies the spec conforms. `assay conform` compares the spec with the code (it runs `cargo check`, and for store rows `cargo test --lib` on a probe crate, which calls your rows' `Row` methods): each item, field,
 variant and operation conforms, is planned (`C001`, at the `[check] unimplemented` level), or
 differs (`C004`, an error). A component or interface may carry `@unimplemented(info | warning |
 error)` after its name: its own planned findings, and those of its operations, are reported at
@@ -860,6 +863,7 @@ can't be turned off.
 | `N008` | a link that doesn't supply a param of the view it opens |
 | `N009` | a form (an action) that doesn't fill an input its operation requires |
 | `N010` | an attribute's argument isn't one of its `values` (§14); `@unimplemented` also takes exactly one level: `info`, `warning` or `error` |
+| `N011` | a store frame with two `@key` columns: a table has one key |
 | `T001` / `T002` | type mismatch / record construction missing a field |
 | `U001` / `U002` / `U003` | incompatible units / non-dimensionless argument / wrong result unit |
 | `L001` | `f64` comparison without a tolerance |

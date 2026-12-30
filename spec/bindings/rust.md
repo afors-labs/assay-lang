@@ -35,8 +35,10 @@ Operations, fields and variants keep the spec's names.
 
 `assay conform FILE…` compares the spec with the crate its `bind` block names (or
 `--crate-dir DIR`). It writes a small crate under `target/assay/conform` that depends on
-yours, with one *probe* per thing to check, and runs `cargo check` on it, so nothing it finds
-can break your own build. Each probe uses the code exactly as the emitted tests do:
+yours, with one *probe* per thing to check, and runs `cargo check` on it. For a store's rows it then builds the probe crate and *runs* it
+(`cargo test --lib`), which calls your rows' `Row` methods, so `conform` runs code of yours as
+`assay test` does. Each cargo step is stopped after `[check] conform_timeout` seconds (default
+300). What it finds can't break your own build. Each probe uses the code exactly as the emitted tests do:
 
 | Probe | Planned (`C001`) when | Differs (`C004`) when |
 |---|---|---|
@@ -51,7 +53,7 @@ can break your own build. Each probe uses the code exactly as the emitted tests 
 | a record or enum is `Clone + Debug` | | it isn't |
 | a store's frame: its row type (`OrdersRow`) exists, and each column is read as `&x.col` | the type, or the field, is missing | a column has another type or is private |
 | a row built from its columns, `OrdersRow { col, … }` | | the struct has fields the frame doesn't declare |
-| a row type is `assay_runtime::Row` | | it doesn't implement it |
+| a row type is `assay_runtime::Row` | | it doesn't implement it, or the crate doesn't depend on `assay-runtime` (an error, as for `Clone + Debug`: the store can't hold the row without it, so its checks can't wait) |
 | a row's `Row::TABLE`, `key()` and `unique()`, asked of a sample row (below) | | the table name differs, `key()` isn't the `@key` column (or `id`), or `unique()` doesn't name exactly the `@unique` columns |
 
 **Store rows.** The first three row probes work as for a record. `TABLE`, `key()` and `unique()`
@@ -59,9 +61,16 @@ can't be probed by compiling: `key` and `unique` are methods that need a row, an
 can't call one or compare two strings on stable Rust. So after the probes pass, `assay conform`
 adds one `#[test]` per row to the same small crate (`cargo test --lib`), which builds a row with
 a distinct sample value in each column, asks it, and prints what differs from the spec; each
-shows as one `C004` naming the row and the answer. A row that already has a finding, or has a
-column of a type it can't make a sample for (a record, a `date`), or a key that isn't a
-string, `id` or integer column, gets the probes only.
+shows as one `C004` naming the row and the answer. Each answer is asked under `catch_unwind`:
+a `key()` or `unique()` that panics (a `todo!()`) is one `C004` for that row, never an aborted
+run. A row that already has a finding gets the probes only, and so does one with a column of a
+type it can't make a sample for (an enum with no plain variant, an opaque type) or a key that
+isn't a string, `id` or integer column; `assay conform` prints a `note:` line on stderr for each of
+these rows, with the reason. A `date`, a relation and a record of such columns are sampled.
+
+`assay conform` now builds and runs a probe crate, which is a full extra build for a large crate.
+`assay test` compares first, so it inherits this and the findings. A wrong key or `unique()`
+stops `assay test` with exit 1.
 
 rustc stops at names it can't resolve before it checks types, so `assay conform` runs in passes:
 each leaves out what the last found missing, and every probe that mentions it. The stubs
