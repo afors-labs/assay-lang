@@ -189,6 +189,12 @@ fn members(dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>) {
         if !p.is_dir() || n == "target" || n.starts_with('.') {
             continue;
         }
+        // In MCP mode (`ASSAY_CONFINE`) a symlinked folder is not entered.
+        if std::env::var_os("ASSAY_CONFINE").is_some_and(|v| !v.is_empty())
+            && e.path().symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())
+        {
+            continue;
+        }
         if let Some(name) = crate_name(&p) {
             out.push((name, p.clone()));
         }
