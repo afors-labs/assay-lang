@@ -971,6 +971,51 @@ a result with `suppressions: [{ "kind": "inSource" }]`.
 Every path is relative to the directory the command ran in (with `..` for a file outside it) and
 uses `/`; there is never an absolute path in the SARIF.
 
+### 15.3 The MCP server
+
+`assay mcp [--root DIR]` serves the commands to an AI client over the Model Context Protocol, on
+stdio: one JSON-RPC 2.0 message per line on stdin, replies on stdout, logs on stderr. There is no
+network listener. `--root` (default `.`) is the project directory; every path a client gives is
+relative to it.
+
+A client config, for any client that starts an MCP server from a command:
+
+```json
+{ "mcpServers": { "assay": { "command": "assay", "args": ["mcp", "--root", "/path/to/project"] } } }
+```
+
+`initialize` answers protocol version `2025-06-18` (or the client's, if it is `2025-03-26` or
+`2024-11-05`), the `tools` and `resources` capabilities and `serverInfo` with assay's version. An
+unknown method is error -32601, bad parameters -32602.
+
+**Tools.** `check`, `conform`, `rules`, `coverage` and `test` take what the command takes: `paths`
+(spec files or directories), `crate_dir`, and for `coverage` `all` and `min`, for `test` `seed` and
+`cases`. Each runs the command with `--format json` and returns the §15.2 report as
+`structuredContent.report` (with the command's `exit_code`), the same JSON as text content, and a
+one-line summary. `draft_from_code` takes `from_code`, `package` and `out`. `ir`, `graph`, `fmt` and
+`check --fix` are not tools.
+
+**Resources.** `assay://reference` is this document and `assay://codes` its §15 (the codes and the
+lints), both read-only.
+
+**Safety.**
+- Every path is resolved with `realpath` and refused (-32602) if it is outside the root, by `..`,
+  an absolute path or a symlink.
+- Only `check` is read-only and runs no project code. `conform`, `rules`, `coverage`, `test` and
+  `draft_from_code` build the crate with cargo or rust-analyzer, which runs its build scripts and
+  proc macros, and `conform` and `test` also run test binaries; each writes the crate's `target/`.
+  `test` also overwrites `tests/assay.rs` and writes `assay.regressions`. Beyond that, the only
+  file a tool creates is the `out` of `draft_from_code`: a new `.assay` file in a visible folder
+  inside the root, never over an existing one. Tool descriptions say this, and tool annotations
+  mark only `check` `readOnlyHint`.
+- The commands are confined too, not only the arguments: a directory walk doesn't enter symlinked
+  directories and skips any file whose real path is outside the root, and a spec's `bind … =
+  rust("DIR")` that leads outside the root is refused.
+- Each tool runs in its own process group; past the 30-minute limit the whole group is killed.
+- A request line over 16 MiB is refused (-32600) and skipped.
+- `conform` keeps `[check] conform_timeout`, and no call runs longer than 30 minutes.
+- Tools run the project's own code (above), so open only projects you trust.
+
 ## 16. Change classification
 
 `assay diff` classifies each change by entry name:

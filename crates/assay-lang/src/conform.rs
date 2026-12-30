@@ -314,19 +314,39 @@ fn shim_crate(
     run_limited(cmd, limit, args[0])
 }
 
-/// Runs `cmd`, killing its process group if it takes longer than `limit`.
-fn run_limited(mut cmd: std::process::Command, limit: Duration, what: &str) -> Result<std::process::Output, String> {
+/// Why [`run_in_group`] gave no output.
+pub(crate) enum GroupError {
+    Spawn(std::io::Error),
+    TimedOut,
+}
+
+/// The most of a child's stdout or stderr kept; the rest is read and dropped so the child never blocks.
+const CAPTURE_LIMIT: usize = 64 << 20;
+
+/// Runs `cmd` in a process group of its own (stdin closed, stdout and stderr captured), and
+/// kills the whole group if it takes longer than `limit`, so nothing it started is left running.
+pub(crate) fn run_in_group(
+    mut cmd: std::process::Command,
+    limit: Duration,
+) -> Result<std::process::Output, GroupError> {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-    let mut child = cmd.spawn().map_err(|e| format!("cargo: {e}"))?;
+    let mut child = cmd.spawn().map_err(GroupError::Spawn)?;
     let group = child.id();
     let drain = |r: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(mut r) = r {
-                let _ = r.read_to_end(&mut buf);
+                let mut chunk = [0u8; 8192];
+                while let Ok(n) = r.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    let room = CAPTURE_LIMIT.saturating_sub(buf.len());
+                    buf.extend_from_slice(&chunk[..n.min(room)]);
+                }
             }
             buf
         })
@@ -335,24 +355,32 @@ fn run_limited(mut cmd: std::process::Command, limit: Duration, what: &str) -> R
     let err = drain(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
     let start = std::time::Instant::now();
     let status = loop {
-        match child.try_wait().map_err(|e| format!("cargo: {e}"))? {
+        match child.try_wait().map_err(GroupError::Spawn)? {
             Some(s) => break s,
             None if start.elapsed() > limit => {
                 // Only the group this started: its pid is the group's id.
                 let _ = std::process::Command::new("kill").args(["-KILL", "--", &format!("-{group}")]).status();
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "`cargo {what}` on the conform probe crate took more than {} s and was stopped. Something in the \
-                     crate may not return (a `key()` or `unique()` that loops?), or the build is just big: \
-                     `[check] conform_timeout = SECONDS` in assay.toml sets the limit",
-                    limit.as_secs()
-                ));
+                return Err(GroupError::TimedOut);
             }
-            None => std::thread::sleep(Duration::from_millis(50)),
+            None => std::thread::sleep(Duration::from_millis(20)),
         }
     };
     Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+}
+
+/// Runs `cmd`, killing its process group if it takes longer than `limit`.
+fn run_limited(cmd: std::process::Command, limit: Duration, what: &str) -> Result<std::process::Output, String> {
+    run_in_group(cmd, limit).map_err(|e| match e {
+        GroupError::Spawn(e) => format!("cargo: {e}"),
+        GroupError::TimedOut => format!(
+            "`cargo {what}` on the conform probe crate took more than {} s and was stopped. Something in the \
+             crate may not return (a `key()` or `unique()` that loops?), or the build is just big: \
+             `[check] conform_timeout = SECONDS` in assay.toml sets the limit",
+            limit.as_secs()
+        ),
+    })
 }
 
 /// Writes the shim crate beside the crate's build output, checks it, and returns the errors
