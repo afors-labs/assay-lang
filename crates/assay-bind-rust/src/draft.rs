@@ -93,10 +93,45 @@ pub fn draft(dir: &Path, facts: Option<&Facts>, o: &Options) -> Result<String, S
     if o.root.chars().any(char::is_control) {
         return Err(format!("the crate's folder name has a control character: {:?}", o.root));
     }
+    // The package name goes into the draft as code: Cargo's own rule for it.
+    if o.package.is_empty() || !o.package.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err(format!("the package name isn't letters, digits, `-` and `_`: {:?}", o.package));
+    }
     let src = Source::read(dir)?;
     let mut d = Draft::new(&src, facts, o);
     d.plan();
-    Ok(d.write())
+    claim_free(d.write())
+}
+
+/// A draft declares and binds, and claims nothing: every caller of [`draft`] gets this check.
+fn claim_free(text: String) -> Result<String, String> {
+    match claims(&text) {
+        Some(what) => Err(format!("internal error: the draft would claim behaviour ({what}); nothing was written")),
+        None => Ok(text),
+    }
+}
+
+/// What a draft must not hold: it declares and binds, and claims nothing. `Some(what)` if the
+/// text has anything else (a `rules`, `laws`, `invariants` or `budgets` block, an `effects`
+/// line, a store, machine, sketch…), whatever the code put in its comments.
+fn claims(text: &str) -> Option<String> {
+    use assay_syntax::ast::{ItemKind, Member};
+    let parsed = assay_syntax::parse(text);
+    if !parsed.errors.is_empty() {
+        return Some("it doesn't parse".into());
+    }
+    for item in &parsed.file.items {
+        match &item.kind {
+            ItemKind::Type { .. } | ItemKind::Record { .. } | ItemKind::Enum { .. } | ItemKind::Bind { .. } => {}
+            ItemKind::Iface { members, .. } => {
+                if members.iter().any(|m| !matches!(m, Member::Fn(f) if f.effects.is_none())) {
+                    return Some("an interface or component with more than operations".into());
+                }
+            }
+            other => return Some(format!("a `{}` item", other.keyword())),
+        }
+    }
+    None
 }
 
 // ------------------------------------------------------------------ reading the crate's source
@@ -113,6 +148,8 @@ struct Source {
     modules: Vec<Module>,
     /// Modules whose file wasn't found: each is a comment in the draft.
     notes: Vec<String>,
+    /// The crate's folder, resolved: a `#[path]` file must be inside it.
+    root: PathBuf,
 }
 
 impl Source {
@@ -121,7 +158,8 @@ impl Source {
         if !lib.is_file() {
             return Err(format!("{}: no src/lib.rs (only a library crate can be drafted)", dir.display()));
         }
-        let mut src = Source { modules: Vec::new(), notes: Vec::new() };
+        let root = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut src = Source { modules: Vec::new(), notes: Vec::new(), root };
         walk(&lib, dir.join("src"), Vec::new(), true, &mut src)?;
         Ok(src)
     }
@@ -161,7 +199,8 @@ fn inline(
                 None => {
                     let a = dir.join(format!("{name}.rs"));
                     let b = dir.join(&name).join("mod.rs");
-                    let (f, child_dir) = if let Some(p) = path_attr(&m.attrs) {
+                    let attr = path_attr(&m.attrs);
+                    let (f, child_dir) = if let Some(p) = &attr {
                         // `#[path = "x.rs"]`: relative to this file's folder; its own children are
                         // beside it, as for a `mod.rs`.
                         let f = file.parent().unwrap_or(Path::new(".")).join(p);
@@ -175,13 +214,25 @@ fn inline(
                         out.notes.push(format!("// module {}: not read (no file for `mod {name};`)", child.join("::")));
                         continue;
                     };
-                    if !f.is_file() {
-                        out.notes.push(format!(
-                            "// module {}: not read ({} isn't a file)",
-                            child.join("::"),
-                            comment(&f.display().to_string())
-                        ));
-                        continue;
+                    // Only a `#[path]` can name a file by anything but the module's name. The note
+                    // gives the attribute's value, never the machine's own path.
+                    if let Some(p) = &attr {
+                        if !f.is_file() {
+                            out.notes.push(format!(
+                                "// module {}: not read (#[path = {}] isn't a file)",
+                                child.join("::"),
+                                comment(&format!("{p:?}"))
+                            ));
+                            continue;
+                        }
+                        if !f.canonicalize().is_ok_and(|c| c.starts_with(&out.root)) {
+                            out.notes.push(format!(
+                                "// module {}: not read (#[path = {}] is outside the crate)",
+                                child.join("::"),
+                                comment(&format!("{p:?}"))
+                            ));
+                            continue;
+                        }
                     }
                     walk(&f, child_dir, child, child_public, out)?;
                 }
@@ -1353,6 +1404,82 @@ mod hostile {
         let text = draft(&planted(), None, &o("a\"b\\c")).unwrap();
         assert!(text.contains("rust(\"a\\\"b\\\\c\")"), "{text}");
         assert!(draft(&planted(), None, &o("a\nb")).is_err());
+    }
+
+    #[test]
+    fn a_package_name_that_is_not_cargos_is_refused() {
+        let o = |p: &str| Options { package: p.into(), root: ".".into(), commit: "abc".into() };
+        for bad in ["x\ntype Evil\nbind x = rust(\"/elsewhere\") {\n}\n//", "a b", "a\"b", "", "a::b", "é"] {
+            let e = draft(&planted(), None, &o(bad)).unwrap_err();
+            assert!(e.contains("package name"), "{e}");
+        }
+        assert!(draft(&planted(), None, &o("my-pkg_2")).is_ok());
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let base = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let d = base.join("draft-bind-unit").join(name);
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("crate/src")).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_path_attribute_outside_the_crate_is_skipped_and_notes_never_say_where_the_crate_is() {
+        let d = scratch("path");
+        std::fs::write(d.join("outside.rs"), "pub fn leaked() {}\n").unwrap();
+        std::fs::write(d.join("crate/src/inside.rs"), "pub fn fine() {}\n").unwrap();
+        std::fs::write(
+            d.join("crate/src/lib.rs"),
+            "#[path = \"../../outside.rs\"]\npub mod escaped;\n\
+             #[path = \"/etc/passwd\"]\npub mod absolute;\n\
+             #[path = \"missing.rs\"]\npub mod missing;\n\
+             #[path = \"inside.rs\"]\npub mod inside;\n",
+        )
+        .unwrap();
+        let o = Options { package: "p".into(), root: ".".into(), commit: "abc".into() };
+        let t = draft(&d.join("crate"), None, &o).unwrap();
+        assert!(!t.contains("leaked") && !t.contains("passwd\n"), "{t}");
+        assert!(t.contains("fn fine"), "{t}");
+        assert!(t.contains("// module escaped: not read (#[path = \"../../outside.rs\"] is outside the crate)"), "{t}");
+        assert!(t.contains("// module absolute: not read (#[path = \"/etc/passwd\"] is outside the crate)"), "{t}");
+        assert!(t.contains("// module missing: not read (#[path = \"missing.rs\"] isn't a file)"), "{t}");
+        let here = d.canonicalize().unwrap().display().to_string();
+        assert!(!t.contains(&here), "the crate's own path is in the draft:\n{t}");
+    }
+}
+
+#[cfg(test)]
+mod claims_tests {
+    use super::{claim_free, claims};
+
+    #[test]
+    fn the_library_refuses_a_draft_that_claims_something() {
+        assert!(claim_free("package p\n\nrules R {\n    effects net\n}\n".into()).is_err());
+        assert!(claim_free("package p\n\nrecord R { a: u32 }\n".into()).is_ok());
+    }
+
+    #[test]
+    fn a_draft_that_only_declares_claims_nothing() {
+        let ok = "package p\n\nrecord R { a: u32 }\ncomponent C {\n    fn f(a: u32) -> u32\n}\nbind p = rust(\"x\") {\n    C = module(\"crate::c\")\n}\n";
+        assert_eq!(claims(ok), None);
+    }
+
+    #[test]
+    fn rules_effects_and_the_rest_are_claims() {
+        for bad in [
+            "package p\n\nrules R {\n    effects net\n}\n",
+            "package p\n\ncomponent C {\n    fn f() effects net\n}\n",
+            "package p\n\ncomponent C {\n    effects none\n}\n",
+            "package p\n\ninvariants I {\n}\n",
+            "package p\n\nlaws L {\n}\n",
+            "package p\n\nbudgets B {\n}\n",
+            "package p\n\nrecord R {",
+        ] {
+            assert!(claims(bad).is_some(), "{bad}");
+        }
     }
 }
 

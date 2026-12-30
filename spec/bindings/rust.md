@@ -26,7 +26,7 @@ bind examples::pricing::options = rust("pricing/rust") {
 | `trait` | an `interface` or `external` | `Pricer = trait("pricing::Pricer")` |
 | `type` | a `record`, `enum`, `component` or `type` | `BlackScholes = type("pricing::models::Bs")` |
 | `function` | a sketch's `fn` | `categorise = function("categorise::core::categorise")` |
-| `module` | a `component` or `subsystem` (for code facts); `assay conform` checks that the module exists and calls each operation as a function of it (`Net::ping(host)`); a component bound to a module can't `provides` an interface (`C003`) | `checkout = module("shop::checkout")` |
+| `module` | a `component` or `subsystem` (for code facts); `assay conform` checks that the module exists and calls each operation as a function of it (`Net::ping(host)`); a component bound to a module can't `provides` an interface (`C003`); `module("crate")` is the crate root's own items, not its submodules' | `checkout = module("shop::checkout")` |
 | `file` | a `surface` | `graphql_schema = file("schema.graphql")` |
 
 Operations, fields and variants keep the spec's names.
@@ -140,8 +140,11 @@ The draft reads the crate with rust-analyzer, which runs the crate's build scrip
 macros, and runs `git rev-parse` and `git status` in the crate's folder for the header, so that
 folder's git configuration (for example `core.fsmonitor`) runs too: draft only code you would
 build. Text from the code that goes into a comment is put on one line, bind strings are escaped,
-and the draft is parsed before it is written and refused if it holds anything but declarations
-and the `bind` block.
+the package name must be letters, digits, `-` and `_`, and the draft is parsed before it is
+written and refused (by the library as well as the command) if it holds anything but
+declarations and the `bind` block. Only the crate's own source is read: a `#[path]` that names a
+file outside the crate is skipped, with a comment that gives the attribute's value, never the
+machine's own path.
 
 Each function's direct effects are written as `// observed effects: net, clock` (`none` when the
 facts show none); a call through a function the code doesn't follow isn't included, so the

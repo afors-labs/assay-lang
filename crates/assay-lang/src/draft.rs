@@ -84,10 +84,6 @@ pub fn draft(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if let Some(what) = claims(&text) {
-        eprintln!("internal error: the draft would claim behaviour ({what}); nothing was written");
-        return ExitCode::from(2);
-    }
     match out {
         Some(f) => match write_out(&f, &text, force) {
             Ok(()) => ExitCode::SUCCESS,
@@ -129,7 +125,20 @@ fn write_out(f: &str, text: &str, force: bool) -> Result<(), WriteError> {
         return file.write_all(text.as_bytes()).map_err(WriteError::Io);
     }
     let tmp = format!("{f}.draft-{}", std::process::id());
-    let done = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, f));
+    // `create_new` never follows a symlink already at the temporary name.
+    let wrote = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut file| file.write_all(text.as_bytes()));
+    if let Err(e) = wrote {
+        // Only a file this run made is removed: not what was there already.
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        return Err(WriteError::Io(e));
+    }
+    let done = std::fs::rename(&tmp, f);
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -233,32 +242,9 @@ fn commit(dir: &Path) -> String {
     }
 }
 
-/// What a draft must not hold: it declares and binds, and claims nothing. `Some(what)` if the
-/// text has anything else (a `rules`, `laws`, `invariants` or `budgets` block, an `effects`
-/// line, a store, machine, sketch…), whatever the code put in its comments.
-pub(crate) fn claims(text: &str) -> Option<String> {
-    use assay_syntax::ast::{ItemKind, Member};
-    let parsed = assay_syntax::parse(text);
-    if !parsed.errors.is_empty() {
-        return Some("it doesn't parse".into());
-    }
-    for item in &parsed.file.items {
-        match &item.kind {
-            ItemKind::Type { .. } | ItemKind::Record { .. } | ItemKind::Enum { .. } | ItemKind::Bind { .. } => {}
-            ItemKind::Iface { members, .. } => {
-                if members.iter().any(|m| !matches!(m, Member::Fn(f) if f.effects.is_none())) {
-                    return Some("an interface or component with more than operations".into());
-                }
-            }
-            other => return Some(format!("a `{}` item", other.keyword())),
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{claims, write_out, WriteError};
+    use super::{write_out, WriteError};
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let base = std::env::var_os("CARGO_TARGET_DIR")
@@ -287,24 +273,20 @@ mod tests {
         assert!(write_out(g.to_str().unwrap(), "x", false).is_ok());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn a_draft_that_only_declares_claims_nothing() {
-        let ok = "package p\n\nrecord R { a: u32 }\ncomponent C {\n    fn f(a: u32) -> u32\n}\nbind p = rust(\"x\") {\n    C = module(\"crate::c\")\n}\n";
-        assert_eq!(claims(ok), None);
-    }
-
-    #[test]
-    fn rules_effects_and_the_rest_are_claims() {
-        for bad in [
-            "package p\n\nrules R {\n    effects net\n}\n",
-            "package p\n\ncomponent C {\n    fn f() effects net\n}\n",
-            "package p\n\ncomponent C {\n    effects none\n}\n",
-            "package p\n\ninvariants I {\n}\n",
-            "package p\n\nlaws L {\n}\n",
-            "package p\n\nbudgets B {\n}\n",
-            "package p\n\nrecord R {",
-        ] {
-            assert!(claims(bad).is_some(), "{bad}");
-        }
+    fn force_does_not_write_through_a_symlink_at_the_temporary_name() {
+        let d = scratch("symlink");
+        let f = d.join("a.assay");
+        std::fs::write(&f, "// mine\n").unwrap();
+        let victim = d.join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        let tmp = d.join(format!("a.assay.draft-{}", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &tmp).unwrap();
+        assert!(matches!(write_out(f.to_str().unwrap(), "// draft\n", true), Err(WriteError::Io(_))));
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "// mine\n");
+        // The planted link is left as it was.
+        assert!(tmp.symlink_metadata().unwrap().file_type().is_symlink());
     }
 }
