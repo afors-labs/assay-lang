@@ -237,7 +237,7 @@ pub(crate) fn free_sig(d: &Defs, op: &OpDef) -> String {
 }
 
 /// `orders` → `OrdersRow`: the Rust type of a stored table's rows.
-pub(crate) fn row_type(table: &str) -> String {
+pub fn row_type(table: &str) -> String {
     format!("{}Row", pascal(table))
 }
 

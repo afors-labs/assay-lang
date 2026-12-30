@@ -193,3 +193,11 @@ fn every_unimplemented_level_the_vocabulary_lists_is_accepted() {
         assert!(!got.iter().any(|d| d.0 == "N010"), "{v}: {got:?}");
     }
 }
+
+#[test]
+fn a_table_has_one_key() {
+    let two = lints("\nstore db: postgres {\n    frame t { a: id @key, b: id @key, c: i64 }\n}\n");
+    assert_eq!(two, vec![("N011", Severity::Error, "b".to_string())]);
+    let one = lints("\nstore db: postgres {\n    frame t { a: id @key, c: i64 }\n}\n");
+    assert_eq!(one, vec![]);
+}
