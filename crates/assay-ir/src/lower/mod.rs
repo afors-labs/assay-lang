@@ -24,6 +24,26 @@ pub fn lower_all(an: &Analysis, files: &[FileId]) -> Module {
     lower_with(an, files, true)
 }
 
+/// The surfaces that `files` declare, each with the operations its body writes. `lower_all`
+/// leaves them out (their members come from the code, so conformance has nothing to compare);
+/// `assay diff` compares the part the spec declares.
+pub fn lower_surfaces(an: &Analysis, files: &[FileId]) -> Vec<IfaceDef> {
+    let mut need = Need::default();
+    let mut notes = Vec::new();
+    let mut out = Vec::new();
+    for &f in files {
+        let package = &an.file(f).package;
+        for (idx, item) in an.file(f).parse.file.items.iter().enumerate() {
+            if let ast::ItemKind::Iface { kind: ast::IfaceKind::Surface, name, .. } = &item.kind {
+                let id = ItemId { file: f, idx: idx as u32 };
+                let q = if package.is_empty() { name.text.clone() } else { format!("{package}::{}", name.text) };
+                out.push(Lw::new(an, f, &mut need, &mut notes, false).iface_def(id, &q));
+            }
+        }
+    }
+    out
+}
+
 fn lower_with(an: &Analysis, files: &[FileId], all: bool) -> Module {
     let mut need = Need::default();
     if all {

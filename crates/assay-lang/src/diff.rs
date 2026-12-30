@@ -259,15 +259,63 @@ impl Side {
                 },
             );
         }
-        // Stores, machines, frames (with their `@grain`) and `bind` entries aren't classified in
-        // slice 1; they are entries so that a change to one is reported `unclassified`.
+        // Stores, machines, frames (with their `@grain`) and surfaces are read from the syntax
+        // into a structured value; `bind` entries follow.
+        let mut surfaces: BTreeMap<String, Value> = BTreeMap::new();
+        for d in assay_ir::lower_surfaces(&self.an, &files) {
+            let mut v = serde_json::to_value(&d).unwrap_or(Value::Null);
+            if let Some(o) = v.as_object_mut() {
+                o.remove("name");
+            }
+            surfaces.insert(d.name.clone(), v);
+        }
         for f in files.iter().copied() {
             let fd = self.an.file(f);
             for item in &fd.parse.file.items {
-                let (kind, name) = match &item.kind {
-                    ItemKind::Store { name, .. } => ("store", name),
-                    ItemKind::Frame(fr) => ("frame", &fr.name),
-                    ItemKind::Machine { name, .. } => ("machine", name),
+                let text = |sp: assay_syntax::Span| &fd.text[sp.start as usize..sp.end as usize];
+                let (kind, name, value) = match &item.kind {
+                    ItemKind::Store { name, store_kind, frames } => {
+                        let fr: serde_json::Map<String, Value> =
+                            frames.iter().map(|x| (x.name.text.clone(), frame_value(x, &fd.text))).collect();
+                        ("store", name, json!({"kind": store_kind.text, "frames": fr}))
+                    }
+                    ItemKind::Frame(fr) => ("frame", &fr.name, frame_value(fr, &fd.text)),
+                    ItemKind::Machine { name, target, transitions } => {
+                        let mut t: Vec<String> = transitions
+                            .iter()
+                            .flat_map(|t| t.to.iter().map(move |to| format!("{} -> {}", t.from.text, to.text)))
+                            .collect();
+                        t.sort();
+                        t.dedup();
+                        (
+                            "machine",
+                            name,
+                            json!({"target": target.as_ref().map(|e| significant(text(e.span))), "transitions": t}),
+                        )
+                    }
+                    ItemKind::Iface { kind: assay_syntax::ast::IfaceKind::Surface, name, .. } => {
+                        let mut v = surfaces.get(&qualified(&fd.package, &name.text)).cloned().unwrap_or(Value::Null);
+                        // `@public(A, B)` is a set; any other attribute is kept as written.
+                        let (mut public, mut other) = (Vec::new(), Vec::new());
+                        for a in &item.attrs {
+                            let t = significant(text(a.span));
+                            match (a.name.text.as_str(), t.split_once('(')) {
+                                ("public", Some((_, r))) => public.extend(
+                                    r.trim()
+                                        .trim_end_matches(')')
+                                        .split(',')
+                                        .map(|x| x.trim().to_string())
+                                        .filter(|x| !x.is_empty()),
+                                ),
+                                _ => other.push(t),
+                            }
+                        }
+                        public.sort();
+                        public.dedup();
+                        v["public"] = json!(public);
+                        v["attrs"] = json!(other);
+                        ("surface", name, v)
+                    }
                     _ => continue,
                 };
                 let name = qualified(&fd.package, &name.text);
@@ -277,7 +325,7 @@ impl Side {
                     Entry {
                         kind: kind.into(),
                         name,
-                        value: Value::String(significant(&fd.text[item.span.start as usize..item.span.end as usize])),
+                        value,
                         path: fd.path.clone(),
                         line,
                         pkg: fd.package.clone(),
@@ -683,9 +731,6 @@ fn iface_parts(a: &Value, b: &Value) -> Vec<Part> {
     if a["kind"] != b["kind"] {
         return vec![(Class::Unclassified, "the kind of item changed".into())];
     }
-    if a["kind"] == "surface" {
-        return vec![(Class::Unclassified, "surface changes are classified in a later slice".into())];
-    }
     let mut out = Vec::new();
     let (x, y) = (by_name(&a["ops"]), by_name(&b["ops"]));
     for (n, o) in &y {
@@ -705,6 +750,245 @@ fn iface_parts(a: &Value, b: &Value) -> Vec<Part> {
         out.push((Class::Breaking, format!("operation `{n}` removed")));
     }
     let rest = keys_differing(a, b, &["ops"]);
+    if !rest.is_empty() {
+        out.push((Class::Unclassified, format!("{} changed", rest.join(", "))));
+    }
+    out
+}
+
+/// A frame (or a store's table) as a value: its `@grain` and other attributes, its columns and
+/// whether it is open (`..`).
+fn frame_value(f: &assay_syntax::ast::Frame, text: &str) -> Value {
+    let at = |sp: assay_syntax::Span| text[sp.start as usize..sp.end as usize].to_string();
+    let mut grain = None;
+    let mut other = Vec::new();
+    for a in &f.attrs {
+        let t = significant(&at(a.span));
+        if a.name.text == "grain" {
+            grain = Some(t);
+        } else {
+            other.push(t);
+        }
+    }
+    let mut cols = serde_json::Map::new();
+    for c in &f.fields {
+        let sp = c.ty.span;
+        let first = c.ty.attrs.first().map(|a| a.span.start).unwrap_or(sp.end);
+        let mut ty = significant(&text[sp.start as usize..first as usize]);
+        let (mut key, mut unique) = (false, false);
+        for a in &c.ty.attrs {
+            match a.name.text.as_str() {
+                "key" => key = true,
+                "unique" => unique = true,
+                _ => {
+                    ty.push(' ');
+                    ty.push_str(&significant(&at(a.span)));
+                }
+            }
+        }
+        cols.insert(c.name.text.clone(), json!({"ty": ty, "key": key, "unique": unique}));
+    }
+    json!({"grain": grain, "attrs": other, "columns": cols, "open": f.open.is_some()})
+}
+
+fn frame_parts(a: &Value, b: &Value, who: &str) -> Vec<Part> {
+    let mut out = Vec::new();
+    let (x, y) =
+        (a["columns"].as_object().cloned().unwrap_or_default(), b["columns"].as_object().cloned().unwrap_or_default());
+    for (n, c) in &y {
+        match x.get(n) {
+            None => out.push((Class::Additive, format!("{who}column `{n}` added"))),
+            Some(o) => {
+                if o["ty"] != c["ty"] {
+                    out.push((Class::Breaking, format!("{who}type of column `{n}` changed")));
+                }
+                for (flag, what) in [("key", "@key"), ("unique", "@unique")] {
+                    match (o[flag] == true, c[flag] == true) {
+                        (false, true) => out.push((Class::Strengthening, format!("{who}`{what}` added on `{n}`"))),
+                        (true, false) => out.push((Class::Weakening, format!("{who}`{what}` removed from `{n}`"))),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    for n in x.keys().filter(|n| !y.contains_key(*n)) {
+        out.push((Class::Breaking, format!("{who}column `{n}` removed")));
+    }
+    if a["grain"] != b["grain"] {
+        out.push((Class::Breaking, format!("{who}`@grain` changed")));
+    }
+    if a["attrs"] != b["attrs"] {
+        out.push((Class::Unclassified, format!("{who}attributes changed")));
+    }
+    if a["open"] != b["open"] {
+        out.push((Class::Unclassified, format!("{who}open (`..`) changed")));
+    }
+    out
+}
+
+fn store_parts(a: &Value, b: &Value) -> Vec<Part> {
+    let mut out = Vec::new();
+    let (x, y) =
+        (a["frames"].as_object().cloned().unwrap_or_default(), b["frames"].as_object().cloned().unwrap_or_default());
+    for (n, f) in &y {
+        match x.get(n) {
+            None => out.push((Class::Additive, format!("table `{n}` added"))),
+            Some(o) if o != f => out.extend(frame_parts(o, f, &format!("table `{n}`: "))),
+            _ => {}
+        }
+    }
+    for n in x.keys().filter(|n| !y.contains_key(*n)) {
+        out.push((Class::Breaking, format!("table `{n}` removed")));
+    }
+    if a["kind"] != b["kind"] {
+        out.push((Class::Unclassified, "the kind of store changed".into()));
+    }
+    out
+}
+
+fn machine_parts(a: &Value, b: &Value) -> Vec<Part> {
+    let mut out = Vec::new();
+    let (x, y) = (strings(&a["transitions"]), strings(&b["transitions"]));
+    let states = |s: &BTreeSet<String>| -> BTreeSet<String> {
+        s.iter().flat_map(|t| t.split(" -> ").map(str::to_string).collect::<Vec<_>>()).collect()
+    };
+    let (sx, sy) = (states(&x), states(&y));
+    for s in sy.difference(&sx) {
+        out.push((Class::Additive, format!("state `{s}` added")));
+    }
+    for s in sx.difference(&sy) {
+        out.push((Class::Breaking, format!("state `{s}` removed")));
+    }
+    let known = |t: &String, s: &BTreeSet<String>| t.split(" -> ").all(|p| s.contains(p));
+    for t in y.difference(&x).filter(|t| known(t, &sx)) {
+        out.push((Class::Additive, format!("transition `{t}` added")));
+    }
+    for t in x.difference(&y).filter(|t| known(t, &sy)) {
+        out.push((Class::Breaking, format!("transition `{t}` removed")));
+    }
+    if a["target"] != b["target"] {
+        out.push((Class::Unclassified, "the column the machine is for changed".into()));
+    }
+    out
+}
+
+/// A type seen from a `surface`: what a caller sends (`input`) or gets back. A wider accepted
+/// input is additive and a narrower one breaking; a stricter response guarantee strengthens and a
+/// looser one weakens. Anything else that differs is a different type: breaking.
+fn io_parts(what: &str, a: &Value, b: &Value, input: bool) -> Vec<Part> {
+    let strip = |v: &Value| {
+        let mut v = without(v, "alias");
+        if let Some(o) = v.as_object_mut() {
+            o.remove("range");
+            o.remove("checks");
+        }
+        v
+    };
+    let opt = |v: &Value| v["ty"]["kind"] == "option";
+    let inner = |v: &Value| if opt(v) { v["ty"]["of"].clone() } else { v.clone() };
+    let mut out = Vec::new();
+    match (opt(a), opt(b)) {
+        (false, true) if input => out.push((Class::Additive, format!("{what} made optional"))),
+        (true, false) if input => out.push((Class::Breaking, format!("{what} made required"))),
+        (false, true) => out.push((Class::Weakening, format!("{what} may now be absent"))),
+        (true, false) => out.push((Class::Strengthening, format!("{what} is now always present"))),
+        _ => {}
+    }
+    let (a, b) = (inner(a), inner(b));
+    // A response `Result<T, E>`: its success type is the response; its error type is compared whole.
+    if !input && a["ty"]["kind"] == "result" && b["ty"]["kind"] == "result" {
+        if a["ty"]["err"] != b["ty"]["err"] {
+            out.push((Class::Breaking, format!("error type of {what} changed")));
+        }
+        out.extend(io_parts(what, &a["ty"]["ok"], &b["ty"]["ok"], false));
+        return out;
+    }
+    if strip(&a) != strip(&b) {
+        out.push((Class::Breaking, format!("type of {what} changed")));
+        return out;
+    }
+    if a["checks"] != b["checks"] {
+        out.push((Class::Unclassified, format!("`@where` of {what} changed")));
+    }
+    if a["range"] != b["range"] {
+        out.push(match (bounds(&a["range"]), bounds(&b["range"])) {
+            (Some(x), Some(y)) if x == y => {
+                (Class::Neutral, format!("range of {what} rewritten, with the same bounds"))
+            }
+            (Some(x), Some(y)) => {
+                let (narrower, wider) = (within(y, x), within(x, y));
+                match (input, narrower, wider) {
+                    (true, true, _) => (Class::Breaking, format!("range of {what} narrower: less is accepted")),
+                    (true, _, true) => (Class::Additive, format!("range of {what} wider: more is accepted")),
+                    (true, ..) => (Class::Breaking, format!("range of {what} moved: narrower at one end")),
+                    (false, true, _) => {
+                        (Class::Strengthening, format!("range of {what} narrower: a stricter guarantee"))
+                    }
+                    (false, _, true) => (Class::Weakening, format!("range of {what} wider: a looser guarantee")),
+                    (false, ..) => (Class::Weakening, format!("range of {what} moved: looser at one end")),
+                }
+            }
+            _ => (Class::Unclassified, format!("range of {what} changed, with bounds that aren't plain numbers")),
+        });
+    }
+    out
+}
+
+/// A surface route (an operation): its method (`async`, fallible), its fields (parameters) and
+/// its response.
+fn route_parts(n: &str, a: &Value, b: &Value) -> Vec<Part> {
+    let mut out = Vec::new();
+    if a["is_async"] != b["is_async"] || a["fallible"] != b["fallible"] {
+        out.push((Class::Breaking, format!("method of route `{n}` changed (async or fallible)")));
+    }
+    let (x, y) = (by_name(&a["params"]), by_name(&b["params"]));
+    for (f, p) in &y {
+        match x.get(f) {
+            None if p["ty"]["ty"]["kind"] == "option" => {
+                out.push((Class::Additive, format!("optional field `{f}` added to `{n}`")))
+            }
+            None => out.push((Class::Breaking, format!("required field `{f}` added to `{n}`: callers don't send it"))),
+            Some(o) => out.extend(io_parts(&format!("field `{f}` of `{n}`"), &o["ty"], &p["ty"], true)),
+        }
+    }
+    for f in x.keys().filter(|f| !y.contains_key(*f)) {
+        out.push((Class::Breaking, format!("field `{f}` removed from `{n}`")));
+    }
+    let order = |v: &Value| -> Vec<String> {
+        v.as_array().into_iter().flatten().filter_map(|p| p["name"].as_str().map(str::to_string)).collect()
+    };
+    if x.len() == y.len() && x.keys().eq(y.keys()) && order(&a["params"]) != order(&b["params"]) {
+        out.push((Class::Breaking, format!("fields of `{n}` reordered")));
+    }
+    out.extend(io_parts(&format!("response of `{n}`"), &a["ret"], &b["ret"], false));
+    if a["promises"] != b["promises"] {
+        out.push((Class::Unclassified, format!("promises of `{n}` changed")));
+    }
+    out
+}
+
+fn surface_parts(a: &Value, b: &Value) -> Vec<Part> {
+    let mut out = Vec::new();
+    let (x, y) = (by_name(&a["ops"]), by_name(&b["ops"]));
+    for (n, o) in &y {
+        match x.get(n) {
+            None => out.push((Class::Additive, format!("route `{n}` added"))),
+            Some(p) if p != o => out.extend(route_parts(n, p, o)),
+            _ => {}
+        }
+    }
+    for n in x.keys().filter(|n| !y.contains_key(*n)) {
+        out.push((Class::Breaking, format!("route `{n}` removed or renamed")));
+    }
+    let (p, q) = (strings(&a["public"]), strings(&b["public"]));
+    for n in q.difference(&p) {
+        out.push((Class::Additive, format!("`{n}` made public")));
+    }
+    for n in p.difference(&q) {
+        out.push((Class::Breaking, format!("`{n}` no longer public")));
+    }
+    let rest = keys_differing(a, b, &["ops", "public"]);
     if !rest.is_empty() {
         out.push((Class::Unclassified, format!("{} changed", rest.join(", "))));
     }
@@ -759,6 +1043,10 @@ fn parts(kind: &str, a: &Value, b: &Value) -> Vec<Part> {
         "type" => type_parts(a, b),
         "effects" => effects_parts(a, b),
         "rule" => rule_parts(a, b),
+        "store" => store_parts(a, b),
+        "frame" => frame_parts(a, b, ""),
+        "machine" => machine_parts(a, b),
+        "surface" => surface_parts(a, b),
         _ => iface_parts(a, b),
     }
 }
@@ -773,9 +1061,10 @@ fn rename_in(v: &mut Value, from: &str, to: &str) {
     }
 }
 
-/// Kinds slice 1 doesn't classify: any change to one is `unclassified`.
+/// Entries whose change can't be judged without the code: a `bind` entry pointed at different
+/// code. Any change to one is `unclassified`; a re-link that maps old to new is handled as a rename.
 fn opaque(key: &str) -> bool {
-    ["store:", "machine:", "frame:", "bind:"].iter().any(|p| key.starts_with(p))
+    key.starts_with("bind:")
 }
 
 fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Change> {
@@ -902,7 +1191,10 @@ fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Chan
                     continue;
                 }
                 let ps = if opaque(k) {
-                    vec![(Class::Unclassified, format!("{} changed (not classified in slice 1)", b.kind))]
+                    vec![(
+                        Class::Unclassified,
+                        "binding pointed at different code: it can't be judged without the code".to_string(),
+                    )]
                 } else {
                     parts(&b.kind, &a.value, &b.value)
                 };
@@ -944,9 +1236,7 @@ fn compare(base: &Side, head: &Side, changed: &[String], flag: bool) -> Vec<Chan
                 (Some(a), Some(b)) if significant(a) == significant(b) => {
                     (Class::Neutral, "formatting or comments only: no entry changed in meaning")
                 }
-                (Some(_), Some(_)) => {
-                    (Class::Unclassified, "changed outside what slice 1 classifies (`@grain`, `bind`, …)")
-                }
+                (Some(_), Some(_)) => (Class::Unclassified, "changed outside what `assay diff` classifies"),
                 _ => (Class::Neutral, "file added or removed: no entry changed"),
             };
             out.push(Change {

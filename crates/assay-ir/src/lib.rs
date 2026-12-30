@@ -18,7 +18,7 @@ pub mod print;
 
 use serde::Serialize;
 
-pub use lower::{lower, lower_all};
+pub use lower::{lower, lower_all, lower_surfaces};
 
 /// The last segment of a qualified name (`pkg::Foo` → `Foo`).
 pub fn short(q: &str) -> &str {

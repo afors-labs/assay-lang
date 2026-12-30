@@ -501,9 +501,16 @@ fn stores_machines_grain_and_bind_changes_are_never_neutral() {
         BIND.replace("demo::Meter", "demo::Other")
     );
     let (doc, code) = spec_diff("opaque", &a, &b, &["--no-code"]);
-    for (e, kind) in [("demo::db", "store"), ("demo::S", "machine"), ("demo::F", "frame"), ("demo::Meter", "bind")] {
+    // Slice 2 classifies a store, a machine and a frame; a `bind` entry pointed at other code is
+    // the one that stays unclassified.
+    for (e, kind, class_) in [
+        ("demo::db", "store", "breaking"),
+        ("demo::S", "machine", "breaking"),
+        ("demo::F", "frame", "breaking"),
+        ("demo::Meter", "bind", "unclassified"),
+    ] {
         let c = change(&doc, e);
-        assert_eq!(c["class"], "unclassified", "{e}: {c}");
+        assert_eq!(c["class"], class_, "{e}: {c}");
         assert_eq!(c["kind"], kind, "{e}");
     }
     let all = doc["changes"].as_array().unwrap();
@@ -512,7 +519,8 @@ fn stores_machines_grain_and_bind_changes_are_never_neutral() {
     assert_eq!(code, Some(0));
     let dir = fixture("opaque_fail", &[("demo.assay", &a)], &[("demo.assay", &b)]);
     assert_eq!(json(&dir, &["v1", "v2", "--fail-on", "weakening"]).1, Some(1));
-    assert_eq!(json(&dir, &["v1", "v2", "--fail-on", "breaking"]).1, Some(0));
+    // The store, machine and frame changes are breaking now; the `bind` one alone is not.
+    assert_eq!(json(&dir, &["v1", "v2", "--fail-on", "breaking"]).1, Some(1));
     let o = assay(&dir, &["diff", "v1", "v2"]);
     assert!(String::from_utf8_lossy(&o.stdout).contains("may hide a weakening"));
     let findings = json(&dir, &["v1", "v2"]).0["findings"].clone();
@@ -525,11 +533,11 @@ fn stores_machines_grain_and_bind_changes_are_never_neutral() {
 
 #[test]
 fn a_file_with_only_a_token_level_change_outside_the_entries_is_unclassified() {
-    // `@grain` changes inside a file where nothing else is indexed as changed.
-    let a = "package demo\nframe F @grain(id) { id: id, x: u32 }\n";
-    let b = "package demo\nframe F @grain(x) { id: id, x: u32 }\n";
-    let (doc, _) = spec_diff("grain_only", a, b, &[]);
-    assert_eq!(class(&doc, "demo::F"), "unclassified");
+    // A `subsystem` isn't an entry: a change to it is reported, never called formatting.
+    let a = "package demo\ncomponent A {}\ncomponent B {}\nsubsystem S { A }\n";
+    let b = "package demo\ncomponent A {}\ncomponent B {}\nsubsystem S { A, B }\n";
+    let (doc, _) = spec_diff("subsystem_only", a, b, &[]);
+    assert_eq!(class(&doc, "demo.assay"), "unclassified");
 }
 
 #[test]
@@ -688,4 +696,252 @@ fn the_working_tree_skips_symlinks_and_ignored_files_and_sees_untracked_code() {
     std::fs::write(dir.join("code/src/lib.rs"), "pub struct Meter;\n// changed\n").unwrap();
     let (doc, _) = json(&dir, &["v1", "--code"]);
     assert_eq!(change(&doc, "Meter_effects")["code"], serde_json::json!(["code/src/lib.rs"]));
+}
+
+// ------------------------------------------------------------------ slice 2
+
+/// The class of each changed entry, between two versions of one spec file.
+fn classes_of(name: &str, a: &str, b: &str) -> Value {
+    spec_diff(name, &format!("package demo\n{a}"), &format!("package demo\n{b}"), &["--no-code"]).0
+}
+
+fn assert_class(doc: &Value, entry: &str, want: &str) {
+    assert_eq!(class(doc, entry), want, "{entry}: {}", change(doc, entry));
+}
+
+/// One surface change per row of §16: `(name, base body, head body, class)`.
+#[test]
+fn a_surface_change_is_classified_by_row() {
+    let rows: &[(&str, &str, &str, &str)] = &[
+        ("route_added", "fn a(x: u32) -> u32", "fn a(x: u32) -> u32\n fn b() -> u32", "additive"),
+        ("route_removed", "fn a(x: u32) -> u32\n fn b() -> u32", "fn a(x: u32) -> u32", "breaking"),
+        ("route_renamed", "fn a(x: u32) -> u32", "fn z(x: u32) -> u32", "breaking"),
+        ("field_added_optional", "fn a(x: u32) -> u32", "fn a(x: u32, y: Option<u32>) -> u32", "additive"),
+        ("field_added_required", "fn a(x: u32) -> u32", "fn a(x: u32, y: u32) -> u32", "breaking"),
+        ("field_removed", "fn a(x: u32, y: u32) -> u32", "fn a(x: u32) -> u32", "breaking"),
+        ("field_renamed", "fn a(x: u32) -> u32", "fn a(y: u32) -> u32", "breaking"),
+        ("field_reordered", "fn a(x: u32, y: u32) -> u32", "fn a(y: u32, x: u32) -> u32", "breaking"),
+        ("field_type", "fn a(x: u32) -> u32", "fn a(x: string) -> u32", "breaking"),
+        ("input_narrower", "fn a(x: u32 @range(0..100)) -> u32", "fn a(x: u32 @range(0..10)) -> u32", "breaking"),
+        ("input_wider", "fn a(x: u32 @range(0..10)) -> u32", "fn a(x: u32 @range(0..100)) -> u32", "additive"),
+        ("input_moved", "fn a(x: u32 @range(10..20)) -> u32", "fn a(x: u32 @range(5..15)) -> u32", "breaking"),
+        ("input_optional", "fn a(x: u32) -> u32", "fn a(x: Option<u32>) -> u32", "additive"),
+        ("input_required", "fn a(x: Option<u32>) -> u32", "fn a(x: u32) -> u32", "breaking"),
+        ("method_async", "fn a(x: u32) -> u32", "async fn a(x: u32) -> u32", "breaking"),
+        ("method_fallible", "fn a(x: u32) -> u32", "fn a(x: u32) -> Result<u32, string>", "breaking"),
+        (
+            "response_stricter",
+            "type P = u32 @range(0..100)\n||fn a(x: u32) -> P",
+            "type P = u32 @range(0..10)\n||fn a(x: u32) -> P",
+            "strengthening",
+        ),
+        (
+            "response_looser",
+            "type P = u32 @range(0..10)\n||fn a(x: u32) -> P",
+            "type P = u32 @range(0..100)\n||fn a(x: u32) -> P",
+            "weakening",
+        ),
+        ("response_always", "fn a(x: u32) -> Option<u32>", "fn a(x: u32) -> u32", "strengthening"),
+        ("response_maybe", "fn a(x: u32) -> u32", "fn a(x: u32) -> Option<u32>", "weakening"),
+        ("response_type", "fn a(x: u32) -> u32", "fn a(x: u32) -> string", "breaking"),
+        ("reworded", "fn a(x: u32) -> u32\n", "fn a(x: u32) -> u32 // note\n", "neutral"),
+    ];
+    for (name, a, b, want) in rows {
+        let sp = |t: &str| {
+            let (pre, body) = t.split_once("||").unwrap_or(("", t));
+            format!("{pre}surface api @public(A) {{ {body} }}\n")
+        };
+        let doc = classes_of(&format!("surf_{name}"), &sp(a), &sp(b));
+        if *want == "neutral" {
+            // Only a comment changed: no entry, the file is neutral.
+            assert_class(&doc, "demo.assay", "neutral");
+        } else {
+            assert_eq!(class(&doc, "demo::api"), *want, "{name}: {}", change(&doc, "demo::api"));
+            assert_eq!(change(&doc, "demo::api")["kind"], "surface");
+        }
+    }
+}
+
+#[test]
+fn a_surface_public_set_is_additive_when_grown_and_breaking_when_shrunk() {
+    let s = |p: &str| format!("surface api @public({p}) {{}}\n");
+    assert_class(&classes_of("pub_add", &s("A"), &s("A, B")), "demo::api", "additive");
+    assert_class(&classes_of("pub_rm", &s("A, B"), &s("A")), "demo::api", "breaking");
+}
+
+const STORE2: &str = "store db: postgres {\n    frame orders { id: id @key, n: u32 }\n}\n";
+
+#[test]
+fn a_store_or_frame_change_is_classified_by_row() {
+    let rows: &[(&str, &str, &str, &str, &str)] = &[
+        (
+            "col_added",
+            "frame F @grain(id) { id: id, a: u32 }",
+            "frame F @grain(id) { id: id, a: u32, b: u32 }",
+            "demo::F",
+            "additive",
+        ),
+        (
+            "col_removed",
+            "frame F @grain(id) { id: id, a: u32, b: u32 }",
+            "frame F @grain(id) { id: id, a: u32 }",
+            "demo::F",
+            "breaking",
+        ),
+        (
+            "col_type",
+            "frame F @grain(id) { id: id, a: u32 }",
+            "frame F @grain(id) { id: id, a: u64 }",
+            "demo::F",
+            "breaking",
+        ),
+        (
+            "grain",
+            "frame F @grain(id) { id: id, a: u32 }",
+            "frame F @grain(a) { id: id, a: u32 }",
+            "demo::F",
+            "breaking",
+        ),
+        ("grain_added", "frame F { id: id, a: u32 }", "frame F @grain(id) { id: id, a: u32 }", "demo::F", "breaking"),
+        ("key_added", "frame F { id: id, a: u32 }", "frame F { id: id @key, a: u32 }", "demo::F", "strengthening"),
+        ("key_removed", "frame F { id: id @key, a: u32 }", "frame F { id: id, a: u32 }", "demo::F", "weakening"),
+        (
+            "unique_added",
+            "frame F { id: id, a: u32 }",
+            "frame F { id: id, a: u32 @unique }",
+            "demo::F",
+            "strengthening",
+        ),
+        ("unique_removed", "frame F { id: id, a: u32 @unique }", "frame F { id: id, a: u32 }", "demo::F", "weakening"),
+        ("key_moved", "frame F { id: id @key, a: u32 }", "frame F { id: id, a: u32 @key }", "demo::F", "weakening"),
+        (
+            "table_col_added",
+            STORE2,
+            "store db: postgres {\n    frame orders { id: id @key, n: u32, m: u32 }\n}\n",
+            "demo::db",
+            "additive",
+        ),
+        (
+            "table_col_removed",
+            STORE2,
+            "store db: postgres {\n    frame orders { id: id @key }\n}\n",
+            "demo::db",
+            "breaking",
+        ),
+        (
+            "table_col_type",
+            STORE2,
+            "store db: postgres {\n    frame orders { id: id @key, n: u64 }\n}\n",
+            "demo::db",
+            "breaking",
+        ),
+        (
+            "table_added",
+            STORE2,
+            "store db: postgres {\n    frame orders { id: id @key, n: u32 }\n    frame more { id: id @key }\n}\n",
+            "demo::db",
+            "additive",
+        ),
+        ("table_removed", STORE2, "store db: postgres {\n}\n", "demo::db", "breaking"),
+        (
+            "table_unique_added",
+            STORE2,
+            "store db: postgres {\n    frame orders { id: id @key, n: u32 @unique }\n}\n",
+            "demo::db",
+            "strengthening",
+        ),
+        (
+            "table_key_removed",
+            STORE2,
+            "store db: postgres {\n    frame orders { id: id, n: u32 }\n}\n",
+            "demo::db",
+            "weakening",
+        ),
+        ("open_changed", "frame F { id: id, .. }", "frame F { id: id }", "demo::F", "unclassified"),
+    ];
+    for (name, a, b, entry, want) in rows {
+        let doc = classes_of(&format!("frame_{name}"), a, b);
+        assert_class(&doc, entry, want);
+    }
+}
+
+#[test]
+fn a_machine_change_is_classified_by_row() {
+    let m = |t: &str| format!("enum S {{ A, B, C, D }}\n{STORE2}machine S for db.orders.n {{\n{t}\n}}\n");
+    // (name, base, head, class)
+    let rows: &[(&str, &str, &str, &str)] = &[
+        ("transition_added", "A -> B\nB -> C", "A -> B\nB -> C\nA -> C", "additive"),
+        ("transition_removed", "A -> B\nB -> C\nA -> C", "A -> B\nB -> C", "breaking"),
+        ("state_added", "A -> B", "A -> B\nB -> C", "additive"),
+        ("state_removed", "A -> B\nB -> C", "A -> B", "breaking"),
+        ("worst_wins", "A -> B\nB -> C\nB -> D", "A -> B\nB -> C\nA -> C", "breaking"),
+    ];
+    for (name, a, b, want) in rows {
+        let doc = classes_of(&format!("mach_{name}"), &m(a), &m(b));
+        assert_class(&doc, "demo::S", want);
+    }
+}
+
+#[test]
+fn the_worst_part_wins_across_a_surface_and_a_machine() {
+    let spec = |route: &str, trans: &str| {
+        format!("enum S {{ A, B, C }}\n{STORE2}machine S for db.orders.n {{\n{trans}\n}}\nsurface api @public(A) {{ {route} }}\n")
+    };
+    // The surface gains a route (additive) and loses a field (breaking); the machine gains a
+    // transition (additive) and drops one (breaking).
+    let doc = classes_of(
+        "worst_both",
+        &spec("fn a(x: u32, y: u32) -> u32", "A -> B\nB -> C"),
+        &spec("fn a(x: u32) -> u32\n fn n() -> u32", "A -> B\nA -> C"),
+    );
+    assert_class(&doc, "demo::api", "breaking");
+    assert_class(&doc, "demo::S", "breaking");
+    let why = change(&doc, "demo::api")["why"].as_str().unwrap().to_string();
+    assert!(why.contains("route `n` added") && why.contains("field `y` removed"), "{why}");
+    // `--fail-on breaking` fails; the unclassified-only run of slice 1 did not.
+    let dir = fixture(
+        "worst_both_fail",
+        &[("demo.assay", &format!("package demo\n{}", spec("fn a(x: u32, y: u32) -> u32", "A -> B\nB -> C")))],
+        &[("demo.assay", &format!("package demo\n{}", spec("fn a(x: u32) -> u32", "A -> B\nA -> C")))],
+    );
+    assert_eq!(json(&dir, &["v1", "v2", "--fail-on", "breaking", "--no-code"]).1, Some(1));
+}
+
+#[test]
+fn a_bind_pointed_at_other_code_stays_unclassified_and_a_relink_is_neutral() {
+    let spec = |ty: &str| {
+        format!(
+            "package demo\nrecord Meter {{ a: u32 }}\nbind demo = rust(\"code\") {{\n    Meter = type(\"{ty}\")\n}}\n"
+        )
+    };
+    let (doc, code) = spec_diff("bind_other", &spec("demo::Meter"), &spec("demo::Other"), &["--no-code"]);
+    assert_class(&doc, "demo::Meter", "unclassified");
+    assert!(change(&doc, "demo::Meter")["why"].as_str().unwrap().contains("different code"));
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        spec_diff(
+            "bind_other_fail",
+            &spec("demo::Meter"),
+            &spec("demo::Other"),
+            &["--no-code", "--fail-on", "weakening"]
+        )
+        .1,
+        Some(1)
+    );
+}
+
+#[test]
+fn slice_two_goldens_json_and_sarif() {
+    let a = format!(
+        "package demo\ntype P = u32 @range(0..10)\nenum S {{ A, B, C }}\n{STORE2}machine S for db.orders.n {{\nA -> B\nB -> C\n}}\nframe F @grain(id) {{ id: id @key, x: u32 }}\nsurface api @public(A) {{ fn a(x: u32 @range(0..10), y: u32) -> P }}\n"
+    );
+    let b = "package demo\ntype P = u32 @range(0..20)\nenum S { A, B, C }\nstore db: postgres {\n    frame orders { id: id @key, n: u32, extra: u32 }\n}\nmachine S for db.orders.n {\nA -> B\nA -> C\n}\nframe F @grain(x) { id: id, x: u32 }\nsurface api @public(A) { fn a(x: u32 @range(0..5)) -> P }\n";
+    let dir = fixture("golden2", &[("demo.assay", &a)], &[("demo.assay", b)]);
+    let (doc, code) = json(&dir, &["v1", "v2", "--no-code"]);
+    assert_eq!(code, Some(0));
+    golden("diff2.json", &doc);
+    let o = assay(&dir, &["diff", "v1", "v2", "--no-code", "--format", "sarif"]);
+    let sarif: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(sarif_check::sarif_problems(&sarif), Vec::<String>::new());
+    golden("diff2.sarif.json", &sarif);
 }
