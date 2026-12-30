@@ -1,0 +1,358 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "runs": [
+    {
+      "properties": {
+        "command": "rules"
+      },
+      "results": [
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "code/src/lib.rs"
+                },
+                "region": {
+                  "endColumn": 30,
+                  "endLine": 7,
+                  "startColumn": 30,
+                  "startLine": 7
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "api_not_shop: `Api` uses `Shop` in `Api::handle`: it refers to `Shop`"
+          },
+          "relatedLocations": [
+            {
+              "id": 0,
+              "message": {
+                "text": "`api_not_shop`, in the spec"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "startColumn": 5,
+                  "startLine": 19
+                }
+              }
+            }
+          ],
+          "ruleId": "V001"
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "code/src/lib.rs"
+                },
+                "region": {
+                  "endColumn": 11,
+                  "endLine": 8,
+                  "startColumn": 11,
+                  "startLine": 8
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "api_not_shop: `Api` uses `Shop` in `Api::handle`: it refers to `Shop::open`"
+          },
+          "relatedLocations": [
+            {
+              "id": 0,
+              "message": {
+                "text": "`api_not_shop`, in the spec"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "startColumn": 5,
+                  "startLine": 19
+                }
+              }
+            }
+          ],
+          "ruleId": "V001"
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "code/src/lib.rs"
+                },
+                "region": {
+                  "endColumn": 29,
+                  "endLine": 10,
+                  "startColumn": 29,
+                  "startLine": 10
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "api_not_shop: `Api` uses `Shop` in `Api::other`: it refers to `Shop`"
+          },
+          "relatedLocations": [
+            {
+              "id": 0,
+              "message": {
+                "text": "`api_not_shop`, in the spec"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "startColumn": 5,
+                  "startLine": 19
+                }
+              }
+            }
+          ],
+          "ruleId": "V001"
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "code/src/lib.rs"
+                },
+                "region": {
+                  "endColumn": 11,
+                  "endLine": 11,
+                  "startColumn": 11,
+                  "startLine": 11
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "api_not_shop: `Api` uses `Shop` in `Api::other`: it refers to `Shop::open`"
+          },
+          "relatedLocations": [
+            {
+              "id": 0,
+              "message": {
+                "text": "`api_not_shop`, in the spec"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "startColumn": 5,
+                  "startLine": 19
+                }
+              }
+            }
+          ],
+          "ruleId": "V001"
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "code/src/lib.rs"
+                },
+                "region": {
+                  "endColumn": 30,
+                  "endLine": 7,
+                  "startColumn": 30,
+                  "startLine": 7
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "moved: `Api` uses `Shop` in `Api::handle`: it refers to `Shop`"
+          },
+          "relatedLocations": [
+            {
+              "id": 0,
+              "message": {
+                "text": "`moved`, in the spec"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "startColumn": 5,
+                  "startLine": 20
+                }
+              }
+            }
+          ],
+          "ruleId": "V001",
+          "suppressions": [
+            {
+              "justification": "an `except` in the spec accepts this site of `moved`",
+              "kind": "inSource"
+            }
+          ]
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "code/src/lib.rs"
+                },
+                "region": {
+                  "endColumn": 11,
+                  "endLine": 8,
+                  "startColumn": 11,
+                  "startLine": 8
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "moved: `Api` uses `Shop` in `Api::handle`: it refers to `Shop::open`"
+          },
+          "relatedLocations": [
+            {
+              "id": 0,
+              "message": {
+                "text": "`moved`, in the spec"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "startColumn": 5,
+                  "startLine": 20
+                }
+              }
+            }
+          ],
+          "ruleId": "V001",
+          "suppressions": [
+            {
+              "justification": "an `except` in the spec accepts this site of `moved`",
+              "kind": "inSource"
+            }
+          ]
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "code/src/lib.rs"
+                },
+                "region": {
+                  "endColumn": 29,
+                  "endLine": 10,
+                  "startColumn": 29,
+                  "startLine": 10
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "moved: `Api` uses `Shop` in `Api::other`: it refers to `Shop`"
+          },
+          "relatedLocations": [
+            {
+              "id": 0,
+              "message": {
+                "text": "`moved`, in the spec"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "startColumn": 5,
+                  "startLine": 20
+                }
+              }
+            }
+          ],
+          "ruleId": "V001"
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "code/src/lib.rs"
+                },
+                "region": {
+                  "endColumn": 11,
+                  "endLine": 11,
+                  "startColumn": 11,
+                  "startLine": 11
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "moved: `Api` uses `Shop` in `Api::other`: it refers to `Shop::open`"
+          },
+          "relatedLocations": [
+            {
+              "id": 0,
+              "message": {
+                "text": "`moved`, in the spec"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "startColumn": 5,
+                  "startLine": 20
+                }
+              }
+            }
+          ],
+          "ruleId": "V001"
+        }
+      ],
+      "tool": {
+        "driver": {
+          "name": "assay",
+          "rules": [
+            {
+              "fullDescription": {
+                "text": "Change the code at the site, or accept it with `except … because …` in the spec."
+              },
+              "help": {
+                "text": "Change the code at the site, or accept it with `except … because …` in the spec."
+              },
+              "id": "V001",
+              "name": "rule_violated",
+              "shortDescription": {
+                "text": "the code breaks a `rules` or `effects` entry"
+              }
+            }
+          ],
+          "version": "0.0.1"
+        }
+      }
+    }
+  ],
+  "version": "2.1.0"
+}

@@ -4,6 +4,7 @@
 //! crate's own build, and reports what rustc said against the spec.
 
 use super::*;
+use crate::report::{self, Format};
 use assay_bind_rust::conform::{classify, shim, shim_without, CompileError, Finding, Status};
 use assay_check::{Analysis, FileId};
 use assay_syntax::ast::{ItemKind, Member, Stmt};
@@ -13,7 +14,7 @@ use std::collections::HashMap;
 pub struct SpecLoc {
     item: String,
     member: Option<String>,
-    path: PathBuf,
+    pub path: PathBuf,
     line: usize,
     col: usize,
     source: String,
@@ -104,11 +105,18 @@ pub fn spec_locations(an: &Analysis, files: &[FileId]) -> Vec<SpecLoc> {
 }
 
 pub fn conform(args: &[String]) -> ExitCode {
-    let (mut dir, mut paths) = (None, Vec::new());
+    let (mut dir, mut paths, mut format) = (None, Vec::new(), Format::Text);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--crate-dir" => dir = it.next().cloned(),
+            "--format" => match Format::parse(it.next().map(String::as_str)) {
+                Ok(f) => format = f,
+                Err(why) => {
+                    eprintln!("{why}\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
             s if s.starts_with("--") => {
                 eprintln!("unknown option {s}\n{USAGE}");
                 return ExitCode::from(2);
@@ -130,6 +138,7 @@ pub fn conform(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
     let mut failed = false;
+    let (mut all, mut counts) = (Vec::new(), Vec::new());
     for l in &modules {
         let (items, findings) = match compare(l, &dir, &package) {
             Ok(r) => r,
@@ -138,7 +147,22 @@ pub fn conform(args: &[String]) -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        failed |= report(l, &items, &findings);
+        if format.is_text() {
+            failed |= report(l, &items, &findings);
+        } else {
+            let found = found(l, &findings, &dir);
+            failed |= found.iter().any(|f| f.severity == Severity::Error);
+            all.extend(found);
+            let (n, ok, planned, partly, differ) = summary(&items, &findings);
+            counts.push(serde_json::json!({
+                "items": n, "conform": ok, "planned": planned, "partly_planned": partly, "differ": differ,
+            }));
+        }
+    }
+    match format {
+        Format::Text => {}
+        Format::Json => report::print(&report::json_with(serde_json::json!({ "projects": counts }), &all)),
+        Format::Sarif => report::print(&report::sarif("conform", &all)),
     }
     if failed {
         ExitCode::from(1)
@@ -281,37 +305,44 @@ fn runtime_dep(dir: &Path) -> Option<toml::Value> {
     Some(rt)
 }
 
-/// Prints the findings against the spec and a summary; true if any should fail the run.
-pub fn report(l: &Lowered, items: &[String], findings: &[Finding]) -> bool {
-    let loc = |f: &Finding| {
-        let member = f.member.as_deref().map(|m| assay_ir::short(m).to_string());
-        l.locs
-            .iter()
-            .find(|x| x.item == f.item && x.member == member)
-            .or_else(|| l.locs.iter().find(|x| x.item == f.item && x.member.is_none()))
-    };
-    let mut failed = false;
-    for f in findings {
-        let (sev, code) = match f.status {
-            Status::Planned => (l.item_unimplemented.get(&f.item).copied().unwrap_or(l.unimplemented), "C001"),
-            Status::Differs => (Severity::Error, "C004"),
-            Status::More => (Severity::Info, "C005"),
-        };
-        failed |= sev == Severity::Error;
-        let name = match sev {
-            Severity::Error => "error",
-            Severity::Warning => "warning",
-            _ => "info",
-        };
-        println!("{name}[{code}]: {}", f.message);
-        match loc(f) {
-            Some(x) => {
-                println!("  --> {}:{}:{}", shown(&x.path), x.line, x.col);
-                println!("   | {}\n", x.source);
-            }
-            None => println!(),
-        }
+/// How serious a finding is, and its code: planned is what `[check] unimplemented` says (the
+/// item's own `@unimplemented` first), a difference is an error, more in the code a note.
+fn classify_finding(l: &Lowered, f: &Finding) -> (Severity, &'static str) {
+    match f.status {
+        Status::Planned => (l.item_unimplemented.get(&f.item).copied().unwrap_or(l.unimplemented), "C001"),
+        Status::Differs => (Severity::Error, "C004"),
+        Status::More => (Severity::Info, "C005"),
     }
+}
+
+/// Where the spec declares what a finding is about: the member, else the item.
+fn spec_loc<'a>(l: &'a Lowered, f: &Finding) -> Option<&'a SpecLoc> {
+    let member = f.member.as_deref().map(|m| assay_ir::short(m).to_string());
+    l.locs
+        .iter()
+        .find(|x| x.item == f.item && x.member == member)
+        .or_else(|| l.locs.iter().find(|x| x.item == f.item && x.member.is_none()))
+}
+
+/// The findings in the shared shape, at their place in the spec, with the crate compared as the
+/// related location (the probes are compiled in a crate of their own, so there is no code line).
+pub fn found(l: &Lowered, findings: &[Finding], dir: &Path) -> Vec<report::Found> {
+    findings
+        .iter()
+        .map(|f| {
+            let (sev, code) = classify_finding(l, f);
+            let manifest = dir.join("Cargo.toml");
+            let f2 = match spec_loc(l, f) {
+                Some(x) => report::Found::new(x.path.clone(), x.line, x.col, sev, code, f.message.clone()),
+                None => report::Found::new(manifest.clone(), 1, 1, sev, code, f.message.clone()),
+            };
+            f2.related(manifest, 1, 1, "the Rust crate compared with the spec")
+        })
+        .collect()
+}
+
+/// The numbers of the summary line: items, conforming, planned, partly planned, differing.
+fn summary(items: &[String], findings: &[Finding]) -> (usize, usize, usize, usize, usize) {
     let whole = |st: Status| {
         findings.iter().filter(|f| f.member.is_none() && f.status == st).map(|f| f.item.as_str()).collect::<Vec<_>>()
     };
@@ -330,6 +361,30 @@ pub fn report(l: &Lowered, items: &[String], findings: &[Finding]) -> bool {
     };
     let (p, d, pp) = (count(&planned), count(&differ), count(&partly));
     let ok = items.len() - count(&[planned.clone(), differ.clone(), partly.clone()].concat());
-    println!("{} items: {ok} conform, {p} planned, {pp} partly planned, {d} differ", items.len());
+    (items.len(), ok, p, pp, d)
+}
+
+/// Prints the findings against the spec and a summary; true if any should fail the run.
+pub fn report(l: &Lowered, items: &[String], findings: &[Finding]) -> bool {
+    let mut failed = false;
+    for f in findings {
+        let (sev, code) = classify_finding(l, f);
+        failed |= sev == Severity::Error;
+        let name = match sev {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            _ => "info",
+        };
+        println!("{name}[{code}]: {}", f.message);
+        match spec_loc(l, f) {
+            Some(x) => {
+                println!("  --> {}:{}:{}", shown(&x.path), x.line, x.col);
+                println!("   | {}\n", x.source);
+            }
+            None => println!(),
+        }
+    }
+    let (n, ok, p, pp, d) = summary(items, findings);
+    println!("{n} items: {ok} conform, {p} planned, {pp} partly planned, {d} differ");
     failed
 }

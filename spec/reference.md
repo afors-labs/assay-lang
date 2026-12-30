@@ -840,7 +840,8 @@ is always named, `not_inside(await, scope: lock)`, so the effect and the scope c
 ## 15. Diagnostics
 
 Every diagnostic has a stable code, a span and, where possible, a fix. Every diagnostic is
-available as JSON and SARIF (`assay check --format json|sarif`). The `L` codes are lints
+available as JSON and SARIF (`assay check --format json|sarif`), and so is every other finding
+(§15.2). The `L` codes are lints
 (§15.1), each also named `assay::<name>`; the other codes are the language's own errors and
 can't be turned off.
 
@@ -879,6 +880,9 @@ can't be turned off.
 | `C003` | a `bind` entry whose kind doesn't exist in its language or doesn't suit what it names, or whose argument the kind doesn't take; a `module(…)` component that `provides`; a binding language that doesn't exist |
 | `C004` | the code has it, in a shape the tests can't use: a field of another type, an operation taking or returning something else, a component or record with fields the spec doesn't declare, an external requiring operations it doesn't declare |
 | `C005` | the code has more than the spec declares (an enum's other variants): a coverage note |
+| `V001` | the code breaks a `rules` or `effects` entry (`assay rules`, `assay test`): one finding per site; a site an `except` accepts is suppressed |
+| `V002` / `V003` | a check that fails when run / a check that every case rejected, so it tested nothing (`assay test`) |
+| `K001` | code the spec doesn't cover (`assay coverage`): a warning for a `pub` item, a note for the rest |
 
 ### 15.1 Lints
 
@@ -924,6 +928,34 @@ checked.
 **Fixes.** A fix that is certainly right (removing an unused `@allow`, a stray `;`, the
 rewrite of an old entry form) is applied by `assay check --fix`. A guess (the nearest name)
 or a choice (declare it, or change the use) is offered only as an editor quick fix.
+
+### 15.2 JSON and SARIF output
+
+`check`, `conform`, `rules`, `coverage` and `test` take `--format text|json|sarif` (default `text`).
+With `json` or `sarif`, stdout holds only that document (notes go to stderr), and the exit code is
+the one the text format would give. They all build the same finding: a code, a severity, a message,
+a place and, where there is another side, a second place.
+
+**JSON.** `check` prints an array of findings, as it always has: `file`, `line`, `column`,
+`end_line`, `end_column`, `severity`, `code`, `message`, and for a lint `lint` and `category`. A
+finding with another side adds `related` (a list of `file`, `line`, `column`, `message`), and one an
+`except` accepts adds `excepted`. The other commands print an object whose `findings` key holds the
+same objects: `conform` adds `projects` (per project: `items`, `conform`, `planned`,
+`partly_planned`, `differ`), `rules` adds `verdicts` (each entry's `name`, `status`, `why` and
+`spec` place), `coverage` keeps every field it had (`parts`, `missing`, `public`, `min`, `notes`),
+and `test` adds `results` (`name`, `status`).
+
+**SARIF 2.1.0.** One `run` per command; `properties.command` names it and `tool.driver.name` is
+`assay`. `tool.driver.rules` has an entry for each code reported (`id`, `name`, `shortDescription`,
+`fullDescription`, `help`; for a lint also its category). Each result has `ruleId`, `level` (`error`,
+`warning`, or `note` for an informational finding or a planned item), `message.text` and
+`locations[0].physicalLocation`: the spec span for `check`, `conform`, a planned item and a failed
+check, and the code site for `rules` and `coverage`. `relatedLocations` hold the other side: the
+spec entry for a code site, and for `conform` the crate compared. A site an `except` accepts is
+a result with `suppressions: [{ "kind": "inSource" }]`.
+
+Every path is relative to the directory the command ran in (with `..` for a file outside it) and
+uses `/`; there is never an absolute path in the SARIF.
 
 ## 16. Change classification
 
