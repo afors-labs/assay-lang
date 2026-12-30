@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "runs": [
+    {
+      "properties": {
+        "command": "conform"
+      },
+      "results": [
+        {
+          "level": "note",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "endColumn": 11,
+                  "endLine": 5,
+                  "startColumn": 11,
+                  "startLine": 5
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "`Later` isn't in the code yet"
+          },
+          "relatedLocations": [
+            {
+              "id": 0,
+              "message": {
+                "text": "the Rust crate compared with the spec"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "code/Cargo.toml"
+                },
+                "region": {
+                  "startColumn": 1,
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "ruleId": "C001"
+        }
+      ],
+      "tool": {
+        "driver": {
+          "name": "assay",
+          "rules": [
+            {
+              "fullDescription": {
+                "text": "Write the code, or leave it planned; `[check] unimplemented` sets how it is reported."
+              },
+              "help": {
+                "text": "Write the code, or leave it planned; `[check] unimplemented` sets how it is reported."
+              },
+              "id": "C001",
+              "name": "planned",
+              "shortDescription": {
+                "text": "declared but not in the code yet (planned)"
+              }
+            }
+          ],
+          "version": "0.0.1"
+        }
+      }
+    }
+  ],
+  "version": "2.1.0"
+}

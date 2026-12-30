@@ -3,11 +3,12 @@
 //! says where it is and what it does.
 
 use super::*;
+use crate::report::{self, Format};
 use assay_facts::coverage::{Coverage, Part, PartKind, Status};
 use assay_facts::Visibility;
 
 pub fn coverage(args: &[String]) -> ExitCode {
-    let (mut dir, mut all, mut json, mut paths, mut min) = (None, false, false, Vec::new(), None);
+    let (mut dir, mut all, mut format, mut paths, mut min) = (None, false, Format::Text, Vec::new(), None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -20,11 +21,10 @@ pub fn coverage(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--format" => match it.next().map(String::as_str) {
-                Some("json") => json = true,
-                Some("text") => json = false,
-                other => {
-                    eprintln!("--format takes text or json, not {}", other.unwrap_or("nothing"));
+            "--format" => match Format::parse(it.next().map(String::as_str)) {
+                Ok(f) => format = f,
+                Err(why) => {
+                    eprintln!("{why}\n{USAGE}");
                     return ExitCode::from(2);
                 }
             },
@@ -58,9 +58,16 @@ pub fn coverage(args: &[String]) -> ExitCode {
     let min = min.or_else(|| modules.iter().filter_map(|m| m.coverage_min).reduce(f64::max));
     let (done, total, pct) = c.public_percent();
     let short = min.is_some_and(|m| pct < m);
-    if json {
-        let v = json_of(&c, &facts.notes, min);
-        println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+    let json = format == Format::Json;
+    if !format.is_text() {
+        let found = findings(&c, &dir);
+        if json {
+            let mut v = json_of(&c, &facts.notes, min);
+            v["findings"] = found.iter().map(Found::json).collect();
+            report::print(&v);
+        } else {
+            report::print(&report::sarif("coverage", &found));
+        }
     } else {
         print!("{}", report(&c, &dir, all));
         if let Some(m) = min {
@@ -79,7 +86,7 @@ pub fn coverage(args: &[String]) -> ExitCode {
         }
     }
     if short {
-        if json {
+        if !format.is_text() {
             eprintln!(
                 "public coverage {:.1}% is below the minimum {}%",
                 (pct * 10.0).floor() / 10.0,
@@ -107,6 +114,25 @@ fn json_of(c: &Coverage, notes: &[String], min: Option<f64>) -> serde_json::Valu
         }
     }
     v
+}
+
+/// The findings in the shared shape: each part of the code the spec doesn't cover, at the code
+/// (a `pub` one a warning, the rest notes), and each name the spec declares that has no code yet
+/// (planned, at the spec).
+pub fn findings(c: &Coverage, dir: &Path) -> Vec<Found> {
+    let mut out = Vec::new();
+    let mut parts: Vec<&Part> = c.parts.iter().filter(|p| p.status == Status::NotCovered).collect();
+    parts.sort_by(|a, b| (a.visibility, &a.at).cmp(&(b.visibility, &b.at)));
+    for p in parts {
+        let sev = if p.visibility == Visibility::Public { Severity::Warning } else { Severity::Info };
+        let msg = format!("{}{}{}: the spec doesn't cover it", title(p), used_by(p), does(&p.effects));
+        out.push(Found::new(dir.join(&p.at.file), p.at.line as usize, p.at.col as usize, sev, "K001", msg));
+    }
+    for m in &c.missing {
+        let msg = format!("`{}` is declared but not in the code yet", m.name);
+        out.push(Found::new(m.at.path.clone(), m.at.line, m.at.col, Severity::Info, "C001", msg));
+    }
+    out
 }
 
 pub fn of(modules: &[Lowered], facts: &assay_facts::Facts) -> Coverage {

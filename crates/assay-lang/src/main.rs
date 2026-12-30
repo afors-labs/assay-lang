@@ -10,6 +10,7 @@ use assay_check::{Project, Workspace};
 use assay_graph::contract_map::{self, contract_map, ContractMap};
 use assay_graph::flow::{self, Flow};
 use assay_graph::system_map::system_map;
+use report::{Format, Found};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -17,6 +18,7 @@ use std::process::ExitCode;
 mod conform;
 mod coverage;
 mod draft;
+mod report;
 mod rules;
 
 const USAGE: &str = "usage:
@@ -44,13 +46,16 @@ const USAGE: &str = "usage:
                                  `effects` are checked against the code too (as `assay rules` does)
       --seed N                   explore with run seed N; counterexamples go to DIR/assay.regressions
       --cases N                  cases per check (default 256)
+      --format text|json|sarif   how to report (default text); json and sarif list the findings in one shape
   assay conform <file>...        compare the spec with the Rust code its `bind` block names: what
                                  conforms, what's planned (not in the code yet) and what differs
       --crate-dir DIR            the crate, if no `bind … = rust(\"DIR\")` block names it
+      --format text|json|sarif   how to report (default text); json and sarif list the findings in one shape
   assay rules <file>...          check the spec's `rules` and `effects` against facts read from the Rust
                                  code its `bind` block names (needs rust-analyzer)
       --crate-dir DIR            the crate, if no `bind … = rust(\"DIR\")` block names it
       --facts                    print the facts read from the code, as JSON
+      --format text|json|sarif   how to report (default text); json and sarif list the findings in one shape
   assay coverage <file>...       how much of the Rust code the spec covers, from the same facts: what
                                  it names, what that code uses, and what neither (with its effects)
       --crate-dir DIR            the crate, if no `bind … = rust(\"DIR\")` block names it
@@ -58,7 +63,7 @@ const USAGE: &str = "usage:
       --min PERCENT              exit 1 and list the uncovered public items if less than PERCENT
                                  (0-100) of the `pub` ones are covered or reached (default:
                                  `[check] coverage_min` in assay.toml)
-      --format F                 text (default), json
+      --format text|json|sarif   how to report (default text); json and sarif list the findings in one shape
   assay draft --from-code DIR    write a first spec for the Rust crate in DIR, from its public items and
                                  the code facts: no rules or effects claimed, what the code does as comments
       --package NAME             the package, if DIR holds several (a workspace)
@@ -241,15 +246,15 @@ fn load(paths: &[String]) -> Result<Loaded, ExitCode> {
 
 fn check(args: &[String]) -> ExitCode {
     let mut paths: Vec<String> = Vec::new();
-    let (mut fix, mut format) = (false, "text".to_string());
+    let (mut fix, mut format) = (false, Format::Text);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--fix" => fix = true,
-            "--format" => match it.next().map(|s| s.as_str()) {
-                Some(f @ ("text" | "json" | "sarif")) => format = f.to_string(),
-                _ => {
-                    eprintln!("--format takes text, json or sarif\n{USAGE}");
+            "--format" => match Format::parse(it.next().map(|s| s.as_str())) {
+                Ok(f) => format = f,
+                Err(why) => {
+                    eprintln!("{why}\n{USAGE}");
                     return ExitCode::from(2);
                 }
             },
@@ -286,18 +291,9 @@ fn check(args: &[String]) -> ExitCode {
     for proj in &projects {
         if let (Some(root), Some(err)) = (&proj.root, &proj.manifest_error) {
             errors += 1;
-            found.push(Found {
-                path: root.join(MANIFEST),
-                line: 1,
-                col: 1,
-                end: (1, 1),
-                severity: Severity::Error,
-                code: "E002",
-                message: err.clone(),
-                source: String::new(),
-            });
+            found.push(Found::new(root.join(MANIFEST), 1, 1, Severity::Error, "E002", err.clone()));
         }
-        if !proj.checked() && format == "text" {
+        if !proj.checked() && format.is_text() {
             println!(
                 "note: skipped {} files in {}: edition {} (this tool checks editions {})\n",
                 proj.an.file_ids().len(),
@@ -322,25 +318,16 @@ fn check(args: &[String]) -> ExitCode {
                 Severity::Hint => continue,
             }
             let (line, col) = fd.human(d.span.start as usize);
-            found.push(Found {
-                path: fd.path.clone(),
-                line,
-                col,
-                end: fd.human(d.span.end as usize),
-                severity: d.severity,
-                code: d.code,
-                message: d.message.clone(),
-                source: fd.line_text(line - 1).to_string(),
-            });
+            let mut f = Found::new(fd.path.clone(), line, col, d.severity, d.code, d.message.clone());
+            f.end = fd.human(d.span.end as usize);
+            f.source = fd.line_text(line - 1).to_string();
+            found.push(f);
         }
     }
-    match format.as_str() {
-        "json" => println!(
-            "{}",
-            serde_json::to_string_pretty(&found.iter().map(Found::json).collect::<Vec<_>>()).expect("json")
-        ),
-        "sarif" => println!("{}", serde_json::to_string_pretty(&sarif(&found)).expect("json")),
-        _ => {
+    match format {
+        Format::Json => report::print(&found.iter().map(Found::json).collect::<serde_json::Value>()),
+        Format::Sarif => report::print(&report::sarif("check", &found)),
+        Format::Text => {
             for f in &found {
                 let mut lines = f.message.lines();
                 println!("{}[{}]: {}", f.sev_name(), f.code, lines.next().unwrap_or(""));
@@ -368,94 +355,6 @@ fn check(args: &[String]) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
-}
-
-/// One reported diagnostic, located for output.
-struct Found {
-    path: PathBuf,
-    line: usize,
-    col: usize,
-    end: (usize, usize),
-    severity: Severity,
-    code: &'static str,
-    message: String,
-    source: String,
-}
-
-impl Found {
-    fn sev_name(&self) -> &'static str {
-        match self.severity {
-            Severity::Error => "error",
-            Severity::Warning => "warning",
-            Severity::Info => "info",
-            Severity::Hint => "hint",
-        }
-    }
-
-    fn json(&self) -> serde_json::Value {
-        let mut v = serde_json::json!({
-            "file": shown(&self.path),
-            "line": self.line,
-            "column": self.col,
-            "end_line": self.end.0,
-            "end_column": self.end.1,
-            "severity": self.sev_name(),
-            "code": self.code,
-            "message": self.message,
-        });
-        if let Some(l) = lints::by_code(self.code) {
-            v["lint"] = format!("assay::{}", l.name).into();
-            v["category"] = l.category.name().into();
-        }
-        v
-    }
-}
-
-/// SARIF 2.1.0, for code-scanning tools: one run, a rule per code that was reported.
-fn sarif(found: &[Found]) -> serde_json::Value {
-    let mut codes: Vec<&str> = found.iter().map(|f| f.code).collect();
-    codes.sort();
-    codes.dedup();
-    let rules: Vec<serde_json::Value> = codes
-        .iter()
-        .map(|c| match lints::by_code(c) {
-            Some(l) => serde_json::json!({
-                "id": c,
-                "name": l.name,
-                "shortDescription": { "text": l.summary },
-                "fullDescription": { "text": l.explain },
-                "properties": { "category": l.category.name() },
-            }),
-            None => serde_json::json!({ "id": c }),
-        })
-        .collect();
-    let results: Vec<serde_json::Value> = found
-        .iter()
-        .map(|f| {
-            let level = match f.severity {
-                Severity::Error => "error",
-                Severity::Warning => "warning",
-                _ => "note",
-            };
-            serde_json::json!({
-                "ruleId": f.code,
-                "level": level,
-                "message": { "text": f.message },
-                "locations": [{ "physicalLocation": {
-                    "artifactLocation": { "uri": shown(&f.path) },
-                    "region": { "startLine": f.line, "startColumn": f.col, "endLine": f.end.0, "endColumn": f.end.1 },
-                }}],
-            })
-        })
-        .collect();
-    serde_json::json!({
-        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-        "version": "2.1.0",
-        "runs": [{
-            "tool": { "driver": { "name": "assay", "version": env!("CARGO_PKG_VERSION"), "rules": rules } },
-            "results": results,
-        }],
-    })
 }
 
 /// `assay check --fix`: applies every safe fix to the files asked for, then checks again, until
@@ -737,12 +636,19 @@ fn emit(args: &[String]) -> ExitCode {
 
 /// `assay test`: emit the checks into a Rust crate's tests, run them, and report.
 fn test(args: &[String]) -> ExitCode {
-    let (mut dir, mut paths) = (None, Vec::new());
+    let (mut dir, mut paths, mut format) = (None, Vec::new(), Format::Text);
     let mut env: Vec<(&str, String)> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--crate-dir" => dir = it.next().cloned(),
+            "--format" => match Format::parse(it.next().map(String::as_str)) {
+                Ok(f) => format = f,
+                Err(why) => {
+                    eprintln!("{why}\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
             "--seed" | "--cases" => match it.next().filter(|n| n.parse::<u64>().is_ok()) {
                 Some(n) => env.push((if a == "--seed" { "ASSAY_SEED" } else { "ASSAY_CASES" }, n.clone())),
                 None => {
@@ -784,7 +690,15 @@ fn test(args: &[String]) -> ExitCode {
             }
         };
         if findings.iter().any(|f| f.status == assay_bind_rust::conform::Status::Differs) {
-            conform::report(l, &items, &findings);
+            if format.is_text() {
+                conform::report(l, &items, &findings);
+            } else {
+                let found = conform::found(l, &findings, &dir);
+                match format {
+                    Format::Sarif => report::print(&report::sarif("test", &found)),
+                    _ => report::print(&report::json_with(serde_json::json!({ "results": [] }), &found)),
+                }
+            }
             eprintln!("\nassay test: the code doesn't match the spec, so the tests can't compile against it: fix what differs first");
             return ExitCode::from(1);
         }
@@ -878,6 +792,30 @@ fn test(args: &[String]) -> ExitCode {
         }
     }
     reports += &rules::report(&statics, &dir);
+    let added = lines(&corpus).saturating_sub(before);
+    let failed_run = count_of(&results, "violated") > 0 || count_of(&results, "vacuous") > 0;
+    if !format.is_text() {
+        // The same results, in the shared shape; the unchanged exit code is decided below.
+        let mut found = test_findings(&modules, &results, &statics, &dir);
+        found.sort_by(|a, b| (&a.path, a.line, a.code).cmp(&(&b.path, b.line, b.code)));
+        match format {
+            Format::Sarif => report::print(&report::sarif("test", &found)),
+            _ => {
+                let rows: Vec<serde_json::Value> =
+                    results.iter().map(|(n, s)| serde_json::json!({ "name": n, "status": s })).collect();
+                report::print(&report::json_with(serde_json::json!({ "results": rows }), &found));
+            }
+        }
+        return if failed_run {
+            ExitCode::from(1)
+        } else if !run.status.success() {
+            eprint!("{stderr}");
+            eprintln!("assay test: cargo test exited with {} after partial output", run.status);
+            ExitCode::from(1)
+        } else {
+            ExitCode::SUCCESS
+        };
+    }
     if !reports.trim().is_empty() {
         println!("{}\n", reports.trim_end());
     }
@@ -917,7 +855,6 @@ fn test(args: &[String]) -> ExitCode {
     if let Some(Ok(f)) = &facts {
         println!("{}", coverage::summary(&coverage::of(&modules, f)));
     }
-    let added = lines(&corpus).saturating_sub(before);
     if added > 0 {
         println!("{added} new counterexample(s) added to {}: commit it, so every run replays them", corpus.display());
     }
@@ -930,6 +867,41 @@ fn test(args: &[String]) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+fn count_of(results: &[(String, String)], status: &str) -> usize {
+    results.iter().filter(|(_, x)| x == status).count()
+}
+
+/// `assay test`'s results in the shared shape: a failed or vacuous check at its place in the spec,
+/// a planned one as a note, and the static `rules`/`effects` entries as `assay rules` reports them.
+fn test_findings(
+    modules: &[Lowered],
+    results: &[(String, String)],
+    statics: &[assay_facts::rules::Verdict],
+    dir: &Path,
+) -> Vec<Found> {
+    let mut out = rules::findings(statics, dir);
+    for (name, status) in results.iter().filter(|(n, _)| !statics.iter().any(|v| &v.name == n)) {
+        let (sev, code, what) = match status.as_str() {
+            "violated" => (Severity::Error, "V002", "fails when run"),
+            "vacuous" => (Severity::Error, "V003", "is vacuous: every case was rejected"),
+            "planned" => (Severity::Info, "C001", "waits for code that isn't there yet"),
+            _ => continue,
+        };
+        let origin = modules.iter().flat_map(|l| l.module.checks.iter()).find(|c| &c.name == name).map(|c| &c.origin);
+        // The origin names the file as the project does; the place the analysis read it is a
+        // path from here.
+        let (path, line) = match origin {
+            Some(o) => {
+                let read = modules.iter().flat_map(|l| l.locs.iter()).map(|x| &x.path).find(|p| p.ends_with(&o.file));
+                (read.cloned().unwrap_or_else(|| PathBuf::from(&o.file)), o.line)
+            }
+            None => (dir.join("Cargo.toml"), 1),
+        };
+        out.push(Found::new(path, line, 1, sev, code, format!("{name} {what}")));
+    }
+    out
 }
 
 /// The verdict records a run wrote, by entry name (preferring non-holds on collision).

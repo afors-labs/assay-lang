@@ -3,16 +3,24 @@
 //! reports them with the others.
 
 use super::*;
+use crate::report::{self, Format};
 use assay_facts::rules::{Status, Verdict};
 use assay_facts::Facts;
 
 pub fn rules(args: &[String]) -> ExitCode {
-    let (mut dir, mut dump, mut paths) = (None, false, Vec::new());
+    let (mut dir, mut dump, mut paths, mut format) = (None, false, Vec::new(), Format::Text);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--crate-dir" => dir = it.next().cloned(),
             "--facts" => dump = true,
+            "--format" => match Format::parse(it.next().map(String::as_str)) {
+                Ok(f) => format = f,
+                Err(why) => {
+                    eprintln!("{why}\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
             s if s.starts_with("--") => {
                 eprintln!("unknown option {s}\n{USAGE}");
                 return ExitCode::from(2);
@@ -42,6 +50,18 @@ pub fn rules(args: &[String]) -> ExitCode {
         };
     }
     let verdicts = check(&modules, &facts);
+    if !format.is_text() {
+        let found = findings(&verdicts, &dir);
+        match format {
+            Format::Sarif => report::print(&report::sarif("rules", &found)),
+            _ => report::print(&report::json_with(serde_json::json!({ "verdicts": verdicts_json(&verdicts) }), &found)),
+        }
+        return if verdicts.iter().any(|v| v.status == Status::Violated) {
+            ExitCode::from(1)
+        } else {
+            ExitCode::SUCCESS
+        };
+    }
     if verdicts.is_empty() {
         println!("no `rules` entries or `effects` lines to check");
         return ExitCode::SUCCESS;
@@ -130,6 +150,51 @@ pub fn report(verdicts: &[Verdict], dir: &Path) -> String {
             out += &format!("{tag}: {}:{}:{}: {}\n", shown(&s.at.file), s.at.line, s.at.col, s.message);
         }
         out.push('\n');
+    }
+    out
+}
+
+/// Each entry's result, for the JSON: what the text lists, and where the entry is in the spec.
+pub fn verdicts_json(verdicts: &[Verdict]) -> serde_json::Value {
+    verdicts
+        .iter()
+        .map(|v| {
+            serde_json::json!({
+                "name": v.name,
+                "status": v.status.as_str(),
+                "why": v.why,
+                "spec": { "file": shown(&v.at.path), "line": v.at.line, "column": v.at.col },
+            })
+        })
+        .collect()
+}
+
+/// The findings in the shared shape: each site where the code breaks an entry (at the code, with
+/// the entry in the spec as the related location; an `except`ed site is suppressed), and each
+/// entry whose code isn't there yet (planned, at the spec).
+pub fn findings(verdicts: &[Verdict], dir: &Path) -> Vec<Found> {
+    let mut out = Vec::new();
+    for v in verdicts {
+        let spec = (v.at.path.clone(), v.at.line, v.at.col);
+        if v.status == Status::Planned {
+            out.push(Found::new(spec.0, spec.1, spec.2, Severity::Info, "C001", format!("{}: {}", v.name, v.why)));
+            continue;
+        }
+        for s in &v.sites {
+            let mut f = Found::new(
+                dir.join(&s.at.file),
+                s.at.line as usize,
+                s.at.col as usize,
+                Severity::Error,
+                "V001",
+                format!("{}: {}", v.name, s.message),
+            )
+            .related(spec.0.clone(), spec.1, spec.2, &format!("`{}`, in the spec", v.name));
+            if s.excepted {
+                f.excepted = Some(format!("an `except` in the spec accepts this site of `{}`", v.name));
+            }
+            out.push(f);
+        }
     }
     out
 }

@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "runs": [
+    {
+      "properties": {
+        "command": "coverage"
+      },
+      "results": [
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "code/src/lib.rs"
+                },
+                "region": {
+                  "endColumn": 12,
+                  "endLine": 14,
+                  "startColumn": 12,
+                  "startLine": 14
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "pub type Stray: the spec doesn't cover it"
+          },
+          "ruleId": "K001"
+        },
+        {
+          "level": "note",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "demo.assay"
+                },
+                "region": {
+                  "endColumn": 11,
+                  "endLine": 5,
+                  "startColumn": 11,
+                  "startLine": 5
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "`Later` is declared but not in the code yet"
+          },
+          "ruleId": "C001"
+        }
+      ],
+      "tool": {
+        "driver": {
+          "name": "assay",
+          "rules": [
+            {
+              "fullDescription": {
+                "text": "Write the code, or leave it planned; `[check] unimplemented` sets how it is reported."
+              },
+              "help": {
+                "text": "Write the code, or leave it planned; `[check] unimplemented` sets how it is reported."
+              },
+              "id": "C001",
+              "name": "planned",
+              "shortDescription": {
+                "text": "declared but not in the code yet (planned)"
+              }
+            },
+            {
+              "fullDescription": {
+                "text": "Name it in the spec, or leave it: coverage never fails the build below `--min`."
+              },
+              "help": {
+                "text": "Name it in the spec, or leave it: coverage never fails the build below `--min`."
+              },
+              "id": "K001",
+              "name": "not_covered",
+              "shortDescription": {
+                "text": "code the spec doesn't cover"
+              }
+            }
+          ],
+          "version": "0.0.1"
+        }
+      }
+    }
+  ],
+  "version": "2.1.0"
+}
