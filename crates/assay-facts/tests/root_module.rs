@@ -34,6 +34,7 @@ fn func(name: &str, module: &str) -> Function {
         name: name.into(),
         module: module.into(),
         owner: None,
+        owner_id: None,
         implements: None,
         is_async: false,
         visibility: Visibility::Public,
@@ -67,6 +68,7 @@ fn facts(net_calls_root: bool) -> Facts {
         package: "app".into(),
         items: vec![item("Top", ""), item("Wire", "net")],
         functions: vec![top, call],
+        notes: Vec::new(),
     }
 }
 
