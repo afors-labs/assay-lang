@@ -277,6 +277,12 @@ tests build it with that.
   must match some one-at-a-time order on a fresh `M::default()`. The component must be
   `Send + Sync`, and the operations synchronous. Each case tries four schedules, each on a
   fresh component.
+  - `assay conform` checks this, so a miss reads as `C004` naming the component instead of
+    rustc's error in generated test code: one probe that each component providing the
+    interface is `Send + Sync` (the finding says which it lacks: an `Rc` field isn't `Send`, a
+    `Cell` isn't `Sync`); one per operation that it isn't `async` (an `async fn` returns a
+    future, which the tests can't print); and one that `M` is `Default` and `Debug`. The
+    model runs on one thread, so it needs no `Send` or `Sync`: it may hold a `RefCell`.
   - With the runtime's `shuttle` feature, the threads are [shuttle](https://docs.rs/shuttle)'s
     and every switch between them is a choice of the case, so a failure shrinks and replays.
     Switches inside an operation are explored only where it uses `shuttle::sync`'s locks, so

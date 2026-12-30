@@ -45,6 +45,14 @@ pub enum ProbeKind {
     Derives,
     Op,
     Provides,
+    /// A component providing a `linearizable` interface is `Send + Sync`: its calls run on
+    /// threads that share one.
+    Threads,
+    /// ... and its operations aren't `async`: the threads call them directly.
+    Blocking,
+    /// The model of a `linearizable` interface has `Default` and `Debug`: it's built fresh for
+    /// every order tried, and its state is shown.
+    Model,
 }
 
 /// One compiler error, as much of it as classification needs.
@@ -404,6 +412,37 @@ fn component_probes(w: &mut W, c: &IfaceDef) {
         w.probe(q, Some(i), ProbeKind::Provides, |p| {
             format!("fn {p}{generics}() {{\n    fn is<T: {iname} + ?Sized>() {{}}\n    is::<{ty}>();\n}}")
         });
+        linearizable_probes(w, c, i, &generics, &ty);
+    }
+}
+
+/// What `@concurrency(shared, linearizable: M)` asks of a component providing the interface
+/// `i` (spec/bindings/rust.md): the component is `Send + Sync` and its operations are
+/// synchronous, and `M` is `Default` (and `Debug`). The model runs on one thread, so it need
+/// not be `Send` or `Sync`. Rustc's own error for each lands in generated test code, far from
+/// the component; a probe each reads back as `C004` naming the component.
+fn linearizable_probes(w: &mut W, c: &IfaceDef, i: &str, generics: &str, ty: &str) {
+    let Some(def) = w.d.iface(i) else { return };
+    let Some(model) = def.promises.linearizable.clone() else { return };
+    let q = c.name.as_str();
+    let ops: Vec<OpDef> = def.ops.iter().filter(|o| !o.is_async).cloned().collect();
+    if short(&model) == short(&c.name) {
+        w.probe(q, Some(i), ProbeKind::Model, |p| {
+            format!("fn {p}() {{\n    fn is<T: Default + std::fmt::Debug>() {{}}\n    is::<{ty}>();\n}}")
+        });
+    } else {
+        w.probe(q, Some(&format!("{i}: Send + Sync")), ProbeKind::Threads, |p| {
+            format!("fn {p}{generics}() {{\n    fn is<T: Send + Sync>() {{}}\n    is::<{ty}>();\n}}")
+        });
+    }
+    for op in ops {
+        let Some((ps, body, _)) = call(w, Some("x"), &op) else { continue };
+        let comma = if ps.is_empty() { "" } else { ", " };
+        w.probe(q, Some(&op.name), ProbeKind::Blocking, |p| {
+            format!(
+                "fn {p}{generics}(x: &{ty}{comma}{ps}) {{\n    fn shown<T: std::fmt::Debug>(_: &T) {{}}\n    shown(&{body});\n}}"
+            )
+        });
     }
 }
 
@@ -456,6 +495,28 @@ pub fn classify(shim: &Shim, errors: &[CompileError]) -> Vec<Finding> {
                 None => (None, Status::Planned, format!("`{own}` isn't in the code yet")),
             },
             (ProbeKind::Provides, "E0277") => (probe.member.clone(), Status::Planned, format!("`{own}` doesn't provide `{}` yet", short(probe.member.as_deref().unwrap_or("?")))),
+            (ProbeKind::Threads, "E0277") => {
+                // rustc reports `Send` and `Sync` separately; one finding says what's missing.
+                let mut lacks: Vec<&str> = Vec::new();
+                for x in errors.iter().filter(|x| probe.lines.0 <= x.line && x.line <= probe.lines.1) {
+                    for (text, bound) in [("sent between threads", "Send"), ("shared between threads", "Sync")] {
+                        if x.message.contains(text) && !lacks.contains(&bound) {
+                            lacks.push(bound);
+                        }
+                    }
+                }
+                let what = if lacks.is_empty() { "`Send` and `Sync`".to_string() } else { lacks.iter().map(|b| format!("`{b}`")).collect::<Vec<_>>().join(" and ") };
+                (probe.member.clone(), Status::Differs, format!("`{own}` isn't {what}, which `linearizable` needs: its operations are called from several threads at once ({})", e.message))
+            }
+            (ProbeKind::Model, "E0277") => (probe.member.clone(), Status::Differs, format!("the model `{own}` must implement `Default` and `Debug`: a fresh one is built for every order tried ({})", e.message)),
+            (ProbeKind::Blocking, "E0277") => {
+                let m = probe.member.as_deref().unwrap_or("?");
+                if e.message.contains("Future") {
+                    (probe.member.clone(), Status::Differs, format!("`{own}.{m}` is `async`, which `linearizable` doesn't allow: its operations must be synchronous"))
+                } else {
+                    (probe.member.clone(), Status::Differs, format!("`{own}.{m}` returns a type without `Debug`, which the tests print ({})", e.message))
+                }
+            }
             (ProbeKind::Build, "E0560") => {
                 let m = named.get(1).cloned();
                 (m.clone(), Status::Planned, format!("`{own}` has no field `{}` yet", m.as_deref().unwrap_or("?")))
