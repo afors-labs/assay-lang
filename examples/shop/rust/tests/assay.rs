@@ -126,7 +126,7 @@ fn machines(w: &World) {
     w.machine("OrderState", "orders", "state", &[("Pending", "Paid"), ("Pending", "Cancelled"), ("Paid", "Shipped"), ("Paid", "Cancelled")], &["Pending"]);
 }
 
-/// Invariant `stock` (checkout.assay:49)
+/// Invariant `stock` (checkout.assay:50)
 #[test]
 fn stock() {
     let tol = Tol::default();
@@ -190,7 +190,7 @@ fn stock() {
     .assert();
 }
 
-/// Invariant `charged` (checkout.assay:50)
+/// Invariant `charged` (checkout.assay:51)
 #[test]
 fn charged() {
     let tol = Tol::default();
@@ -254,7 +254,7 @@ fn charged() {
     .assert();
 }
 
-/// Invariant `notified` (checkout.assay:52)
+/// Invariant `notified` (checkout.assay:53)
 #[test]
 fn notified() {
     let tol = Tol::default();
@@ -318,7 +318,7 @@ fn notified() {
     .assert();
 }
 
-/// Law `idempotent` (checkout.assay:60)
+/// Law `idempotent` (checkout.assay:61)
 #[test]
 fn idempotent() {
     let tol = Tol::default();
@@ -393,7 +393,7 @@ fn idempotent() {
     .assert();
 }
 
-/// Law `declined` (checkout.assay:62)
+/// Law `declined` (checkout.assay:63)
 #[test]
 fn declined() {
     let tol = Tol::default();
@@ -465,7 +465,7 @@ fn declined() {
     .assert();
 }
 
-/// Budget `place_p99` (checkout.assay:67)
+/// Budget `place_p99` (checkout.assay:68)
 #[test]
 #[ignore = "unchecked: budgets run under load, outside unit tests"]
 fn place_p99() {}
