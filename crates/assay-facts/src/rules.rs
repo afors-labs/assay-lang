@@ -343,9 +343,10 @@ fn words(e: &Expr) -> Option<String> {
 }
 
 /// `db.write(orders, stock)`: an effect's name with the tables or services it lists. An argument
-/// that isn't a plain name is left out.
+/// that isn't a plain name (`"orders"`, `orders.*`, `1`) stays as [`NOT_A_NAME`], so the entry is
+/// reported unchecked instead of reading as the wider one without it.
 fn with_args(head: String, args: impl Iterator<Item = Option<String>>) -> String {
-    let args: Vec<String> = args.flatten().collect();
+    let args: Vec<String> = args.map(|a| a.unwrap_or_else(|| NOT_A_NAME.to_string())).collect();
     if args.is_empty() {
         head
     } else {
@@ -592,6 +593,20 @@ impl<'a> Code<'a> {
         via: &[Except],
     ) -> Result<(Vec<Site>, String), NoVerdict> {
         let unchecked = |why: &str| Err((Status::Unchecked, why.to_string()));
+        // An effect with an argument that isn't a name or names a schema, a scope with arguments:
+        // not read as a wider or different one.
+        for a in args {
+            if let Named::Words(w) = a {
+                if let Some(why) = effect_problem(w) {
+                    return unchecked(&why);
+                }
+            }
+        }
+        if let Some(sc) = scope {
+            if sc.contains('(') {
+                return unchecked("`scope:` takes no arguments (`lock`, `db.transaction`, `executor`)");
+            }
+        }
         match pred {
             Some("not_inside") => {
                 let (Some(Named::Words(effect)), Some(scope)) = (args.first(), scope) else {
@@ -872,6 +887,9 @@ impl<'a> Code<'a> {
             let what = if component { "has no methods" } else { "has no implementation" };
             return Err((Status::Unchecked, format!("`{item}` {what} in the code")));
         }
+        if let Some(why) = allowed.iter().find_map(|a| effect_problem(a)) {
+            return Err((Status::Unchecked, why));
+        }
         let list = if none { "`effects none`".to_string() } else { format!("`effects {}`", allowed.join(", ")) };
         let checked: BTreeSet<usize> = fns.iter().copied().collect();
         let mut sites = Vec::new();
@@ -880,7 +898,7 @@ impl<'a> Code<'a> {
             // The effects one use has (`std::fs::read` reads files and blocks), together.
             let mut found: BTreeMap<(Loc, Loc), (Vec<&str>, &Witness)> = BTreeMap::new();
             for (e, w) in &self.reach_all[i] {
-                if e == "await" || allowed.iter().any(|a| permits(a, e)) {
+                if e == "await" || permits_any(allowed, e) {
                     continue;
                 }
                 // Reported where it enters what's checked, not again in each caller.

@@ -264,6 +264,15 @@ component Cols {
 component Gate {
     effects db.read, db.write(orders)
 }
+component Wide {
+    effects db.read, db.write
+}
+component Whole {
+    effects db
+}
+component ReadOnly {
+    effects db.read
+}
 
 rules {
     only_outbox: only_effect(Outbox, db.write(outbox))
@@ -276,6 +285,9 @@ bind shop = rust("x") {
     Reader = module("crate::reader")
     Cols = module("crate::cols")
     Gate = module("crate::gate")
+    Wide = module("crate::wide")
+    Whole = module("crate::whole")
+    ReadOnly = module("crate::ro")
 }
 "#;
 
@@ -329,12 +341,21 @@ fn unreadable_sql_fails_closed_against_a_list_of_tables() {
         in_module("place", "shop", &["db"]),
         in_module("gate", "gate", &["db"]),
         in_module("sync", "outbox", &["db"]),
+        in_module("wide", "wide", &["db", "db.read(stock)"]),
+        in_module("whole", "whole", &["db"]),
+        in_module("ro", "ro", &["db"]),
     ]);
     let v = get(&vs, "Shop_effects");
     assert_eq!(v.status, Status::Violated);
     assert!(v.sites[0].message.contains("uses the database"), "{}", v.sites[0].message);
-    // An entry that names no table, as before, allows any access.
-    assert_eq!(get(&vs, "Gate_effects").status, Status::Holds);
+    // A list that names a table for one of its entries doesn't allow any table.
+    assert_eq!(get(&vs, "Gate_effects").status, Status::Violated);
+    assert_eq!(get(&vs, "Outbox_effects").status, Status::Violated);
+    // Only a bare `db`, or a bare `db.read` and a bare `db.write` together, allows any table.
+    assert_eq!(get(&vs, "Whole_effects").status, Status::Holds);
+    assert_eq!(get(&vs, "Wide_effects").status, Status::Holds);
+    // `db.read` alone no longer allows what might write.
+    assert_eq!(get(&vs, "ReadOnly_effects").status, Status::Violated);
 }
 
 #[test]
@@ -361,4 +382,73 @@ fn only_effect_is_checked_by_table() {
         in_module("place", "shop", &["db.write(outbox.body)", "db.read(outbox.sent)"]),
     ]);
     assert_eq!(get(&vs, "only_outbox_col").status, Status::Holds);
+}
+
+fn spec_verdicts(spec: &str, functions: Vec<Function>) -> Vec<Verdict> {
+    let facts = Facts { language: "rust".into(), package: "shop".into(), functions, ..Facts::default() };
+    let mut an = Analysis::new();
+    an.set_files([(PathBuf::from("/t/shop.assay"), spec.to_string())]);
+    let f = an.file_id(std::path::Path::new("/t/shop.assay")).unwrap();
+    let binding = binding_for(&an, "shop", "rust");
+    read(&an, &[f], binding.as_ref()).check(Ok(&facts))
+}
+
+const ARGS_SPEC: &str = r#"package shop
+
+store db: postgres { frame orders { id: id @key } }
+component Quoted { effects db.write(orders) }
+component Schema { effects db.write(public.orders.status) }
+component Upper { effects db.write(Orders) }
+component Net { effects net }
+
+rules {
+    scoped: not_inside(net, scope: lock(m))
+    quoted_only: only_effect(Quoted, db.write("orders"))
+    number_only: only_effect(Quoted, db.read(1))
+    named_only: only_effect(Quoted, db.write(orders))
+}
+
+bind shop = rust("x") {
+    Quoted = module("crate::quoted")
+    Schema = module("crate::schema")
+    Upper = module("crate::upper")
+    Net = module("crate::net")
+}
+"#;
+
+#[test]
+fn m5_an_argument_that_isnt_a_name_is_unchecked_not_dropped() {
+    let vs = spec_verdicts(
+        ARGS_SPEC,
+        vec![in_module("a", "quoted", &["db.write(orders)"]), in_module("b", "net", &["db.write(orders)"])],
+    );
+    // `db.write("orders")` was `db.write`, any table, and found a write to `stock` outside `Quoted`
+    // all the same; with a number it was `db.read`. Neither is read as the wider effect now.
+    for name in ["quoted_only", "number_only"] {
+        let v = get(&vs, name);
+        assert_eq!(v.status, Status::Unchecked, "{name}: {:?}", v.why);
+        assert!(v.why.contains("isn't a name"), "{name}: {}", v.why);
+    }
+    assert_eq!(get(&vs, "named_only").status, Status::Violated);
+}
+
+#[test]
+fn m6_a_schema_in_the_spec_is_refused_and_case_folds() {
+    let vs = spec_verdicts(
+        ARGS_SPEC,
+        vec![in_module("a", "schema", &["db.write(orders.status)"]), in_module("b", "upper", &["db.write(orders)"])],
+    );
+    let v = get(&vs, "Schema_effects");
+    assert_eq!(v.status, Status::Unchecked);
+    assert!(v.why.contains("schemas are not yet supported"), "{}", v.why);
+    // `Orders` in the spec is `orders`, as `INSERT INTO Orders` is in the code.
+    assert_eq!(get(&vs, "Upper_effects").status, Status::Holds, "{:?}", get(&vs, "Upper_effects").sites);
+}
+
+#[test]
+fn m7_a_scope_with_arguments_is_unchecked() {
+    let vs = spec_verdicts(ARGS_SPEC, vec![in_module("a", "net", &["net"])]);
+    let v = get(&vs, "scoped");
+    assert_eq!(v.status, Status::Unchecked);
+    assert!(v.why.contains("takes no arguments"), "{}", v.why);
 }
