@@ -147,7 +147,9 @@ fn lex(sql: &str) -> Option<Vec<Tok>> {
                 out.push(Tok::Param);
                 i += 1;
             }
-            ':' | '@' if next.is_some_and(|n| n.is_alphabetic() || n == '_') && c.get(i.wrapping_sub(1)) != Some(&ch) => {
+            ':' | '@'
+                if next.is_some_and(|n| n.is_alphabetic() || n == '_') && c.get(i.wrapping_sub(1)) != Some(&ch) =>
+            {
                 // `:name`, but not `::` (a cast).
                 i += 1;
                 while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_') {
@@ -179,10 +181,47 @@ fn lex(sql: &str) -> Option<Vec<Tok>> {
 
 /// Words that end a table's alias, so a bare word after a table isn't taken for one.
 const NOT_ALIAS: &[&str] = &[
-    "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "NATURAL", "OUTER", "ON", "USING", "GROUP", "ORDER",
-    "LIMIT", "UNION", "SET", "RETURNING", "HAVING", "OFFSET", "FOR", "INTERSECT", "EXCEPT", "WINDOW", "FETCH",
-    "WHEN", "VALUES", "SELECT", "LATERAL", "TABLESAMPLE", "FROM", "INTO", "DELETE", "UPDATE", "INSERT", "MERGE",
-    "WITH", "LOCK", "STRAIGHT_JOIN", "PARTITION", "INDEXED", "NOT",
+    "WHERE",
+    "JOIN",
+    "INNER",
+    "LEFT",
+    "RIGHT",
+    "FULL",
+    "CROSS",
+    "NATURAL",
+    "OUTER",
+    "ON",
+    "USING",
+    "GROUP",
+    "ORDER",
+    "LIMIT",
+    "UNION",
+    "SET",
+    "RETURNING",
+    "HAVING",
+    "OFFSET",
+    "FOR",
+    "INTERSECT",
+    "EXCEPT",
+    "WINDOW",
+    "FETCH",
+    "WHEN",
+    "VALUES",
+    "SELECT",
+    "LATERAL",
+    "TABLESAMPLE",
+    "FROM",
+    "INTO",
+    "DELETE",
+    "UPDATE",
+    "INSERT",
+    "MERGE",
+    "WITH",
+    "LOCK",
+    "STRAIGHT_JOIN",
+    "PARTITION",
+    "INDEXED",
+    "NOT",
 ];
 
 /// How a statement may start. Anything else (DDL, `COPY`, `CALL`, `PRAGMA`, `TRUNCATE`…) is
@@ -523,30 +562,28 @@ mod tests {
         assert_eq!(e("insert into orders values (1)"), ["db.write(orders)"]);
         assert_eq!(e("UPDATE orders SET status = 'paid' WHERE id = $1"), ["db.write(orders.status)"]);
         assert_eq!(e("DELETE FROM orders WHERE id = $1"), ["db.write(orders)"]);
-        assert_eq!(e("MERGE INTO stock s USING incoming i ON s.id = i.id WHEN MATCHED THEN UPDATE SET q = 1"), [
-            "db.read(incoming)",
-            "db.write(stock)"
-        ]);
+        assert_eq!(
+            e("MERGE INTO stock s USING incoming i ON s.id = i.id WHEN MATCHED THEN UPDATE SET q = 1"),
+            ["db.read(incoming)", "db.write(stock)"]
+        );
         assert_eq!(e("REPLACE INTO kv (k, v) VALUES (?, ?)"), ["db.write(kv)"]);
         assert_eq!(e("INSERT OR REPLACE INTO kv VALUES (1, 2)"), ["db.write(kv)"]);
         assert_eq!(e("SELECT id FROM orders WHERE total > 5"), ["db.read(orders)"]);
         assert_eq!(e("SELECT o.id FROM orders o JOIN stock s ON s.id = o.sid"), ["db.read(orders)", "db.read(stock)"]);
-        assert_eq!(e("SELECT * FROM a, b AS bb LEFT OUTER JOIN c USING (id)"), [
-            "db.read(a)",
-            "db.read(b)",
-            "db.read(c)"
-        ]);
+        assert_eq!(
+            e("SELECT * FROM a, b AS bb LEFT OUTER JOIN c USING (id)"),
+            ["db.read(a)", "db.read(b)", "db.read(c)"]
+        );
         assert_eq!(e("DELETE FROM a USING b WHERE a.id = b.id"), ["db.read(b)", "db.write(a)"]);
         assert_eq!(e("INSERT INTO t SELECT * FROM u"), ["db.read(u)", "db.write(t)"]);
     }
 
     #[test]
     fn columns_only_for_update_set() {
-        assert_eq!(e("UPDATE t SET a = 1, b = lower(c), d = (SELECT 1) WHERE x = 1"), [
-            "db.write(t.a)",
-            "db.write(t.b)",
-            "db.write(t.d)"
-        ]);
+        assert_eq!(
+            e("UPDATE t SET a = 1, b = lower(c), d = (SELECT 1) WHERE x = 1"),
+            ["db.write(t.a)", "db.write(t.b)", "db.write(t.d)"]
+        );
         assert_eq!(e("UPDATE t SET (a, b) = (1, 2)"), ["db.write(t)"]);
         assert_eq!(e("UPDATE t SET a[1] = 2"), ["db.write(t)"]);
         assert_eq!(e("INSERT INTO t (a) VALUES (1)"), ["db.write(t)"]);

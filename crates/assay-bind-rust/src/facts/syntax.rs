@@ -460,11 +460,7 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
                 closure,
             });
         }
-        self.out.sql.push(SqlCall {
-            at,
-            literal: m.args.iter().find_map(str_lit),
-            chained: fed_literal(&m.receiver),
-        });
+        self.out.sql.push(SqlCall { at, literal: m.args.iter().find_map(str_lit), chained: fed_literal(&m.receiver) });
         if matches!(method.as_str(), "commit" | "rollback") {
             if let Some(name) = single_ident(&m.receiver) {
                 self.out.ends.push((name, at));

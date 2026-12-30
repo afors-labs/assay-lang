@@ -107,11 +107,33 @@ function's name, since its own modules move between releases:
 | `blocks` | `std::thread::sleep`, `join`, `recv` and `wait` in `std::sync`, `std::fs`, `std::net`, `block_on`, `reqwest::blocking`, `ureq`, the synchronous database clients |
 | `net` | `std::net`, `tokio::net`, `reqwest`, `hyper`, `tonic`, `tungstenite`, `lettre`, … |
 | `fs.read`, `fs.write` | `std::fs`, `tokio::fs` (writes: `write`, `create`, `remove_*`, `rename`, `copy`, …) |
-| `db` | `sqlx`, `diesel`, `postgres`, `tokio-postgres`, `rusqlite`, `sea-orm`, `mongodb`, `redis`, `sled`: any access, for any `db.…` the spec lists (which table isn't known yet) |
+| `db.read(t)`, `db.write(t)`, `db.write(t.col)`, `db.connect`, `db` | `sqlx`, `diesel`, `postgres`, `tokio-postgres`, `rusqlite`, `sea-orm`, `mongodb`, `redis`, `sled`: see **Database tables** below |
 | `http.serve` | `axum::serve`, `actix_web`'s and `warp`'s servers, `hyper::server`, `rocket` |
 | `clock` | `now` and `elapsed` in `std::time`, `tokio::time`, `chrono`'s `now` |
 | `random` | entropy only: `thread_rng`, `OsRng`, `from_entropy`, `getrandom`, `Uuid::new_v4` (a seeded generator is pure) |
 | `env`, `process` | `std::env`, `dotenvy`; `std::process` and `tokio::process` |
+
+**Database tables.** A call into one of those clients is read for the SQL it is given, so the
+effect names the tables (reference §5.1):
+
+- A call with a **string literal** argument (`query("…")`, `conn.execute("…", p)`, `query!("…")`,
+  `r#"…"#`) is scanned, case-insensitively, skipping comments and string literals. `INSERT INTO t`,
+  `UPDATE t`, `DELETE FROM t`, `MERGE INTO t` and `REPLACE INTO t` are `db.write(t)`; `FROM t` and
+  `JOIN t` (also `USING t` of a `DELETE` or `MERGE`) are `db.read(t)`. `UPDATE t SET a = …` is
+  `db.write(t.a)`; every other column form (`INSERT INTO t (a, b)`) stays `db.write(t)`. Quoted names
+  (`"t"`, `` `t` ``, `[t]`) are read as written; unquoted ones are folded to lower case; `schema.t`
+  is `t`. This is a scanner for those keywords, not a SQL parser.
+- The calls chained on that statement (`.bind(x)`, `.execute(&pool)`, `.fetch_all(&pool)`) add
+  nothing, and neither does a string given to `bind…` (a value, not SQL).
+- Calls that only open or close (`begin`, `commit`, `rollback`, `connect`, `acquire`, `close`, `open`, …)
+  and have no SQL are `db.connect`: not a table, allowed by any `effects` entry that starts with `db`.
+- **Anything else stays `db`, any table, and fails closed:** SQL built at runtime (`format!`,
+  concatenation, a variable, a constant), a literal the scanner can't read as one of those statements
+  (DDL, `TRUNCATE`, `COPY`, `CALL`, a table named by a placeholder, a table function), or a call through a
+  query builder or ORM. Such a site is never read as "no write": it breaks
+  `effects db.write(orders)` and matches `only_effect(Outbox, db.write(outbox))`, and an entry that
+  names no table (`effects db`, `db.read`) still allows it. Each is listed in the facts' `notes`
+  (`assay coverage`, `assay rules --facts`) as "may touch any table", with where and why.
 
 A function's effects include those of what it calls, when the call is static: a function, an
 inherent method, or a trait method on a known type. A call through `dyn Trait` or a generic

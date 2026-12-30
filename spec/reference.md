@@ -187,6 +187,13 @@ since a partial list forbids the rest:
 - `clock`, `random`, `env`, `process`, `storage.local`;
 - `blocks`, `await`.
 
+`db.write(orders)` allows writes to `orders` and to any of its columns; `db.write(outbox.sent)`
+allows only that column; `db.read` and `db.write` without a table allow any table, and `db`
+any access. With a binding, a call whose SQL names the tables is held to the list by table; one
+whose tables the binding can't tell (SQL built at runtime, a query builder) could touch any
+table, so it breaks an `effects` list that names tables, and `only_effect(C, db.write(t))` counts
+it as a write to `t` outside `C` (the Rust binding: `spec/bindings/rust.md`).
+
 Seeded pseudo-randomness is pure. **Data ownership follows from effects:** a table may only be
 written by components whose effects include `db.write` for it.
 

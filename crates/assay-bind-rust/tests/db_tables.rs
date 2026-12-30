@@ -1,0 +1,132 @@
+//! Table-level database facts, read from SQL string literals in a real crate with rust-analyzer.
+//! The database client is a stub crate named `sqlx` (no download): the binding knows a client by
+//! its package name. Skipped, with a note, where rust-analyzer isn't installed.
+
+use assay_bind_rust::facts::extract;
+use std::collections::BTreeMap;
+
+const STUB: &str = r#"
+pub struct Query;
+pub struct Pool;
+pub struct Tx;
+pub fn query(_sql: &str) -> Query { Query }
+pub fn query_as<T>(_sql: &str) -> Query { Query }
+impl Query {
+    pub fn bind<T>(self, _v: T) -> Query { self }
+    pub fn execute(self, _p: &Pool) {}
+    pub fn fetch_all(self, _p: &Pool) {}
+}
+impl Pool {
+    pub fn begin(&self) -> Tx { Tx }
+    pub fn raw(&self, _sql: &str) {}
+}
+impl Tx { pub fn commit(self) {} }
+"#;
+
+const CODE: &str = r##"
+use sqlx::{query, query_as, Pool};
+
+pub fn insert(p: &Pool) { query("INSERT INTO orders (id) VALUES ($1)").bind(1).execute(p); }
+pub fn update(p: &Pool) { query("UPDATE orders SET status = 'paid' WHERE id = $1").execute(p); }
+pub fn delete(p: &Pool) { query("DELETE FROM stock WHERE n = 0").execute(p); }
+pub fn merge(p: &Pool) { query("MERGE INTO stock s USING incoming i ON s.id = i.id WHEN MATCHED THEN UPDATE SET n = 1").execute(p); }
+pub fn replace(p: &Pool) { query("REPLACE INTO kv VALUES (1, 2)").execute(p); }
+pub fn select(p: &Pool) { query_as::<i32>("SELECT id FROM orders o JOIN stock s ON s.id = o.sid").fetch_all(p); }
+pub fn formatted(p: &Pool, t: &str) { query(&format!("INSERT INTO {t} VALUES (1)")).execute(p); }
+pub fn variable(p: &Pool, sql: &str) { query(sql).execute(p); }
+pub fn commented(p: &Pool) { query("SELECT 1 FROM orders -- INSERT INTO secret\n").execute(p); }
+pub fn only_comment(p: &Pool) { query("/* INSERT INTO orders */").execute(p); }
+pub fn quoted(p: &Pool) { query(r#"INSERT INTO "Orders" VALUES (1)"#).execute(p); }
+pub fn schema(p: &Pool) { query("UPDATE public.orders SET a = 1, b = 2").execute(p); }
+pub fn transaction(p: &Pool) { let tx = p.begin(); query("DELETE FROM stock").execute(p); tx.commit(); }
+pub fn connection_only(p: &Pool) { p.begin().commit(); }
+pub fn method_with_literal(p: &Pool) { p.raw("INSERT INTO outbox VALUES (1)"); }
+pub fn bound_text(p: &Pool) { query("SELECT 1 FROM orders").bind("DELETE FROM everything").execute(p); }
+"##;
+
+/// Each function's effects, and the facts' notes.
+type Read = (BTreeMap<String, Vec<String>>, Vec<String>);
+
+fn effects_of(code: &str) -> Option<Read> {
+    let ok = std::process::Command::new("rust-analyzer").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !ok {
+        eprintln!("skipped: rust-analyzer isn't installed (`rustup component add rust-analyzer`)");
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("assay-db-tables-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sqlx/src")).unwrap();
+    std::fs::create_dir_all(dir.join("app/src")).unwrap();
+    std::fs::write(
+        dir.join("sqlx/Cargo.toml"),
+        "[package]\nname = \"sqlx\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("sqlx/src/lib.rs"), STUB).unwrap();
+    std::fs::write(
+        dir.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nsqlx = { path = \"../sqlx\" }\n\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("app/src/lib.rs"), code).unwrap();
+    let facts = extract(&dir.join("app"), "app");
+    let _ = std::fs::remove_dir_all(&dir);
+    let facts = facts.expect("facts");
+    let by_fn = facts
+        .functions
+        .iter()
+        .map(|f| {
+            let mut e: Vec<String> = f.uses.iter().map(|u| u.effect.clone()).collect();
+            e.sort();
+            e.dedup();
+            (f.name.clone(), e)
+        })
+        .collect();
+    Some((by_fn, facts.notes))
+}
+
+#[test]
+fn sql_in_literals_gives_table_level_effects() {
+    let Some((got, notes)) = effects_of(CODE) else { return };
+    let want = |f: &str, e: &[&str]| {
+        assert_eq!(
+            got.get(f).map(|v| v.as_slice()),
+            Some(&e.iter().map(|s| s.to_string()).collect::<Vec<_>>()[..]),
+            "{f}: {got:?}"
+        )
+    };
+    want("insert", &["db.write(orders)"]);
+    want("update", &["db.write(orders.status)"]);
+    want("delete", &["db.write(stock)"]);
+    want("merge", &["db.read(incoming)", "db.write(stock)"]);
+    want("replace", &["db.write(kv)"]);
+    want("select", &["db.read(orders)", "db.read(stock)"]);
+    // Runtime SQL stays coarse: any table.
+    want("formatted", &["db"]);
+    want("variable", &["db"]);
+    want("only_comment", &["db"]);
+    // A comment holding INSERT isn't a write; a quoted name and a schema prefix are read.
+    want("commented", &["db.read(orders)"]);
+    want("quoted", &["db.write(Orders)"]);
+    want("schema", &["db.write(orders.a)", "db.write(orders.b)"]);
+    // A transaction's own calls touch no table.
+    want("transaction", &["db.connect", "db.write(stock)"]);
+    want("connection_only", &["db.connect"]);
+    want("method_with_literal", &["db.write(outbox)"]);
+    // A bound value is data, not SQL.
+    want("bound_text", &["db.read(orders)"]);
+    // The coarse sites are named.
+    for f in ["formatted", "variable", "only_comment"] {
+        let line = CODE.lines().position(|l| l.contains(&format!("fn {f}("))).unwrap() + 1;
+        assert!(
+            notes.iter().any(|n| n.starts_with(&format!("src/lib.rs:{line}:")) && n.contains("may touch any table")),
+            "{f}: {notes:?}"
+        );
+    }
+    // Nothing else is reported as coarse: each note is on one of those three lines.
+    let coarse: Vec<usize> = ["formatted", "variable", "only_comment"]
+        .iter()
+        .map(|f| CODE.lines().position(|l| l.contains(&format!("fn {f}("))).unwrap() + 1)
+        .collect();
+    assert!(notes.iter().all(|n| coarse.iter().any(|l| n.starts_with(&format!("src/lib.rs:{l}:")))), "{notes:?}");
+}

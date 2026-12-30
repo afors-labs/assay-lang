@@ -239,7 +239,11 @@ pub fn permits(allowed: &str, code: &str) -> bool {
 fn db_target(effect: &str) -> String {
     let (_, args) = split(effect);
     let t = args.first().copied().unwrap_or("");
-    if t.contains('.') { format!("column `{t}`") } else { format!("table `{t}`") }
+    if t.contains('.') {
+        format!("column `{t}`")
+    } else {
+        format!("table `{t}`")
+    }
 }
 
 /// How a report says what an effect is: "awaits", "uses the network".
