@@ -1040,7 +1040,7 @@ lints), both read-only.
 | neutral | formatting, a rename that is re-linked |
 | additive | a new interface, item or optional field |
 | weakening | a removed entry, a wider `tol` or range, `effects none` → `net`, a new `except` |
-| breaking | a changed signature, a removed variant, a changed `@grain`, a breaking change to a `surface` |
+| breaking | a changed signature, a removed variant, a changed `@grain`, a breaking change to a `surface`, a removed column or state |
 
 A weakening in the same change as the implementation it governs is flagged.
 
@@ -1075,13 +1075,20 @@ Slice 1 classifies:
 | an enum variant removed or changed / added | breaking / additive |
 | a rename of an item whose `bind` entry has the same kind and code path on both sides, with an otherwise equal definition | neutral |
 | a file that changed with no entry changing (formatting, comments), a `because` or doc reworded | neutral |
-| a store, machine, frame (so its `@grain`) or `bind` entry added, removed or changed; a file that changed in a way outside every row here | unclassified |
-| anything else, including every change to a `surface`, a check's body or `given` | unclassified |
+| a `bind` entry added, removed or pointed at different code (below); a file that changed in a way outside every row here | unclassified |
+| anything else, including a check's body or `given` (below) | unclassified |
 
-`unclassified` is never guessed, and it is **never neutral**: a change to a store, a machine, a
-frame's `@grain` or a `bind` entry is reported, not called formatting. A file is neutral
+`unclassified` is never guessed, and it is **never neutral**: a change to a `bind` entry, or to
+anything outside the rows of this section, is reported, not called formatting. A file is neutral
 ("formatting or comments only") only when its tokens, without spaces, comments and blank lines,
 are the same on both sides.
+
+A rename of a surface, store, frame or machine is a removal plus an addition (breaking plus
+additive): only items are re-linked by `bind`. A weakening or breaking surface, store, frame or
+machine entry is flagged (D001) when the code it governs changed, as items are: a machine also
+governs the store its `for` target names, and a store its tables. A change in the tokens of one
+of these entries that its value leaves out (an attribute the table doesn't compare, a `@public`
+reordered) is `unclassified`, never neutral.
 
 A rename the binding doesn't link (no `bind` entry on both sides naming the same code) is a
 removal plus an addition. When an entry has several changes its class is the **worst** of them,
@@ -1092,8 +1099,71 @@ provider dropped and another added). A rename re-links only the item's own `effe
 a user rule that is merely named `Old_…`. Entries are keyed by package, so two packages with a
 component of the same name don't hide each other.
 
-`@grain` changes are reported `unclassified` in slice 1 (a changed `@grain` is breaking in
-principle; the class table above is where it will land).
+Slice 2 adds the rows below (same rules: the worst part wins, and what isn't a row fails closed).
+
+**A `surface`** (its routes are the operations its body declares, a route's fields its
+parameters, and its response its result; `@public(A, B)` is a set). A caller sends the fields and
+reads the response, so the direction of a range matters:
+
+| Change | Class |
+|---|---|
+| a route added | additive |
+| a route removed, or renamed (a rename is a removal and an addition) | breaking |
+| an optional (`Option`) field added to a route | additive |
+| a required field added, a field removed or renamed, fields reordered, a field's type changed | breaking |
+| the accepted range of a field narrower, or narrower at one end | breaking |
+| the accepted range of a field wider; a required field made optional | additive |
+| an optional field made required | breaking |
+| the route's method changed (`async`, or fallible) | breaking |
+| a response range narrower (a stricter guarantee); an optional response made always present | strengthening |
+| a response range wider, or wider at one end; a response that may now be absent | weakening |
+| the response's type (or a `Result`'s error type) changed | breaking |
+| a name added to / removed from `@public(…)` | additive / breaking |
+| a route's `@requires` with conditions added / dropped (conditions joined by `&&`) | strengthening / weakening |
+| the same `@requires` conditions written in another order | neutral |
+| a route's promises, a `@where` on a field, other attributes (and a `@requires` that isn't plainly looser or tighter), or a range with bounds that aren't plain numbers | unclassified |
+| a route's `effects`, or the surface's own `uses` or `effects` members, changed | unclassified |
+| any other change to a route's text that none of the rows above classified | unclassified |
+| a record or enum the surface names, in a route or a `param`, or that one of those records names in turn, changed (its effect on callers isn't compared) | unclassified |
+| the code the surface is bound to changed in `BASE..HEAD` (with `--code`; the surface extracted from the code isn't compared yet) | unclassified, naming the code |
+| a whole surface added / removed | additive / breaking |
+
+A tightened `@requires` is strengthening although it accepts fewer callers, like a narrower input range
+being breaking: `@requires` is a permission formula, so tightening it is stricter access control, and a
+view or link in the spec that no longer satisfies it fails L006 / L008, so callers in the spec aren't
+silently broken.
+
+Fields reordered is breaking because calls may be positional; for named calls it is noise, kept
+conservative. The brief's "method" is read as `async` or fallible, since the language has no HTTP
+method.
+
+**A `machine`:** a state or transition added is additive; a state or transition removed is
+breaking. A new row starts in a state with no incoming transition, or in any state when every
+state has one (§5.2): a state that can no longer start a row is breaking, one that now can is
+additive. A whole machine added / removed is additive / breaking. A machine has no guards in the language yet, so there is no row for a guard that is
+loosened or tightened: it will land with the syntax. A changed `for` target is `unclassified`.
+
+**A store or frame** (a store's tables are compared as frames):
+
+| Change | Class |
+|---|---|
+| a table added to a store; a column added | additive |
+| a table removed; a column removed; a column's type, range or unit changed; a `@grain` added, removed or changed | breaking |
+| a store's table: the key moved (the `@key` column, or `id` when none is marked); a whole store or frame removed | breaking |
+| a top-level frame, which has no implicit key: a `@key` added / removed | strengthening / weakening |
+| `@unique` added / removed | strengthening / weakening |
+| in a store's table, an explicit `@key` written or dropped on the column that is the key anyway (`id`) | neutral |
+| a whole store or frame added | additive |
+| other attributes changed; `..` (open) added or removed; the store's kind changed | unclassified |
+
+**`bind`:** a re-link that maps an old name to a new one, with the same kind and code path on
+both sides, is neutral (as in slice 1, a rename). A binding added, removed or pointed at different
+code is `unclassified`: it can't be judged without the code. `--code` names the changed code the
+item governs.
+
+**A check's body or `given`** stays `unclassified`: only a binder's narrowed or widened range
+(slice 1) is classified. The same goes for what isn't a row: a file whose tokens changed outside
+every entry (a `subsystem`, a `view`, a column reordered) is `unclassified`, never neutral.
 
 **The flag.** With `--code` (the default when `HEAD` is a rev), a weakening or breaking entry is
 flagged (`D001`, an error, exit 1) when code it governs changed between `BASE` and `HEAD`. The
@@ -1116,7 +1186,7 @@ Known limit: BASE and HEAD are compared as endpoints (`git diff BASE HEAD`). Whe
 ancestor of HEAD, changes made only on BASE's side show as reversed; comparing from the merge base
 is for a later slice.
 
-Slice 1 doesn't cover `surface` changes, `@grain`, laws and checks beyond the above.
+Laws and checks beyond the rows above, `view`s and `subsystem`s aren't classified.
 
 ## 17. Graphs
 
