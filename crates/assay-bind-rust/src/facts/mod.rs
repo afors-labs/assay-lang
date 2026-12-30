@@ -20,6 +20,7 @@
 
 pub mod effects;
 pub mod scip;
+pub mod sql;
 pub mod syntax;
 mod tree;
 

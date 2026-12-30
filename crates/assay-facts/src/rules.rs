@@ -721,7 +721,7 @@ impl<'a> Code<'a> {
             let f = &self.facts.functions[i];
             match b {
                 Target::Store => {
-                    for u in f.uses.iter().filter(|u| u.effect == "db") {
+                    for u in f.uses.iter().filter(|u| u.effect == "db" || u.effect.starts_with("db.")) {
                         sites.push(Site {
                             at: u.at.clone(),
                             message: format!("{who} uses `{nb}` in `{}`, through `{}`", f.name, u.via),
@@ -760,7 +760,7 @@ impl<'a> Code<'a> {
                     if through(None) {
                         continue;
                     }
-                    for u in f.uses.iter().filter(|u| u.effect == "db") {
+                    for u in f.uses.iter().filter(|u| u.effect == "db" || u.effect.starts_with("db.")) {
                         sites.push(Site {
                             at: u.at.clone(),
                             message: format!(
@@ -866,7 +866,7 @@ impl<'a> Code<'a> {
             // The effects one use has (`std::fs::read` reads files and blocks), together.
             let mut found: BTreeMap<(Loc, Loc), (Vec<&str>, &Witness)> = BTreeMap::new();
             for (e, w) in &self.reach_all[i] {
-                if e == "await" || allowed.iter().any(|a| allows(a, e)) {
+                if e == "await" || allowed.iter().any(|a| permits(a, e)) {
                     continue;
                 }
                 // Reported where it enters what's checked, not again in each caller.
