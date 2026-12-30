@@ -46,8 +46,22 @@ fn plant(name: &str) -> PathBuf {
         .unwrap();
     std::fs::write(p.join("code/src/lib.rs"), LIB).unwrap();
     // A file outside the root, and a link to it from inside.
-    std::fs::write(dir.join("secret.assay"), "package secret\n").unwrap();
+    // The secret has an error, so a read of it would show in a report.
+    std::fs::write(dir.join("secret.assay"), "package secret\n\ninterface S {\n    fn f(n: Leaked) -> u32\n}\n")
+        .unwrap();
     std::os::unix::fs::symlink("../secret.assay", p.join("link.assay")).unwrap();
+    // A symlinked directory out of the root, and a loop back into it.
+    std::os::unix::fs::symlink("..", p.join("up")).unwrap();
+    std::os::unix::fs::symlink(".", p.join("loop")).unwrap();
+    // A spec that binds a crate outside the root.
+    std::fs::create_dir_all(dir.join("outside/src")).unwrap();
+    std::fs::write(
+        dir.join("outside/Cargo.toml"),
+        "[package]\nname = \"outside\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("outside/src/lib.rs"), "pub fn f() {}\n").unwrap();
+    std::fs::write(p.join("outbind.assay"), "package outbound\n\nbind outbound = rust(\"../outside\") {}\n").unwrap();
     p
 }
 
@@ -111,8 +125,9 @@ impl Drop for Session {
     }
 }
 
+/// The command, confined to `root` as `assay mcp` runs it (the planted project has symlink loops).
 fn cli(root: &Path, args: &[&str]) -> Output {
-    assay().args(args).current_dir(root).output().unwrap()
+    assay().args(args).env("ASSAY_CONFINE", root).current_dir(root).output().unwrap()
 }
 
 #[test]
@@ -160,10 +175,51 @@ fn a_whole_session() {
     assert!(res["content"][0]["text"].as_str().unwrap().contains("1 finding"));
     assert_eq!(serde_json::from_str::<Value>(res["content"][1]["text"].as_str().unwrap()).unwrap(), want);
 
-    // check with no paths looks at the root.
+    // check with no paths looks at the root, and doesn't follow `link.assay` (to a file with an
+    // error), `up` (to the folder above) or the `loop` back into the root. It is the command's
+    // report with the confinement on.
     let r = s.call("check", json!({}));
-    let want: Value = serde_json::from_slice(&cli(&root, &["check", "--format", "json", "."]).stdout).unwrap();
+    let confined = cli(&root, &["check", "--format", "json", "."]);
+    let want: Value = serde_json::from_slice(&confined.stdout).unwrap();
     assert_eq!(r["result"]["structuredContent"]["report"], want);
+    let text = r["result"]["structuredContent"]["report"].to_string();
+    assert!(!text.contains("secret") && !text.contains("Leaked") && !text.contains("link.assay"), "{text}");
+    assert!(text.contains("bad.assay"), "{text}");
+    let r = s.call("check", json!({ "paths": ["."] }));
+    assert_eq!(r["result"]["structuredContent"]["report"], want);
+    // Asked for directly, a symlinked directory or file is refused by the path check.
+    assert_eq!(s.call("check", json!({ "paths": ["up"] }))["error"]["code"], -32602);
+    // A spec that binds a crate outside the root is refused, naming the reason.
+    let r = s.call("conform", json!({ "paths": ["outbind.assay"] }));
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("outside the root"), "{r}");
+    // `out` must be a `.assay` file in a visible folder, and not behind a symlink.
+    for out in ["Makefile", "build.rs", ".envrc", ".cargo/x.assay", "up/new.assay", "link2.assay"] {
+        std::os::unix::fs::symlink("../secret.assay", root.join("link2.assay")).ok();
+        let r = s.call("draft_from_code", json!({ "from_code": "code", "out": out }));
+        assert_eq!(r["error"]["code"], -32602, "{out}: {r}");
+    }
+    assert!(!root.join("Makefile").exists() && !root.parent().unwrap().join("new.assay").exists());
+
+    // Tool annotations: only `check` is read-only, and none reaches the network.
+    for t in list["result"]["tools"].as_array().unwrap() {
+        assert_eq!(t["annotations"]["openWorldHint"], false);
+        assert_eq!(t["annotations"]["readOnlyHint"], t["name"] == "check", "{t}");
+        let d = t["description"].as_str().unwrap();
+        assert!(t["name"] == "check" || d.contains("RUNS PROJECT CODE") || d.contains("RUN"), "{t}");
+    }
+
+    // Protocol details: a response is never answered; a bad jsonrpc, id or notification-as-request is.
+    s.send(json!({ "jsonrpc": "2.0", "id": 99, "result": {} }));
+    s.send(json!({ "id": 5, "method": "ping" }));
+    assert_eq!(s.read()["error"]["code"], -32600);
+    s.send(json!({ "jsonrpc": "2.0", "id": { "a": 1 }, "method": "ping" }));
+    assert_eq!(s.read()["error"]["code"], -32600);
+    s.send(json!({ "jsonrpc": "2.0", "id": 6, "method": "notifications/initialized" }));
+    assert_eq!(s.read()["error"]["code"], -32601);
+    // A tools/call sent as a notification runs nothing and gets no reply.
+    s.send(json!({ "jsonrpc": "2.0", "method": "tools/call", "params": { "name": "check", "arguments": {} } }));
+    assert_eq!(s.request("ping", json!({}))["result"], json!({}));
 
     // rules: the CLI's JSON, whatever rust-analyzer made of the code.
     let r = s.call("rules", json!({ "paths": ["demo.assay"] }));
@@ -270,4 +326,47 @@ fn stdout_is_only_protocol() {
     s.call("check", json!({ "paths": ["bad.assay"] }));
     // `read` parses each line as JSON, so any stray output would have failed above; one more ping.
     assert_eq!(s.request("ping", json!({}))["result"], json!({}));
+}
+
+#[test]
+fn a_directory_walk_with_loops_finishes_and_the_cli_alone_is_unchanged() {
+    // Without the confinement the CLI follows `link.assay`, as before: only `assay mcp` confines.
+    let root = plant("cli");
+    std::fs::remove_file(root.join("up")).unwrap();
+    std::fs::remove_file(root.join("loop")).unwrap();
+    let o = assay().args(["check", "--format", "json", "link.assay"]).current_dir(&root).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stdout).contains("Leaked"));
+}
+
+#[test]
+fn a_long_line_and_a_line_that_is_not_utf8_are_refused_and_the_session_goes_on() {
+    let root = plant("lines");
+    let mut s = Session::start(&root);
+    // Longer than the limit (the server reads as we write, and answers once the line ends).
+    let chunk = vec![b'a'; 1 << 20];
+    for _ in 0..17 {
+        s.stdin.write_all(&chunk).unwrap();
+    }
+    s.stdin.write_all(b"\n").unwrap();
+    let r = s.read();
+    assert_eq!(r["error"]["code"], -32600);
+    assert_eq!(s.request("ping", json!({}))["result"], json!({}));
+    s.stdin.write_all(b"\xff\xfe\n").unwrap();
+    assert_eq!(s.read()["error"]["code"], -32700);
+    assert_eq!(s.request("ping", json!({}))["result"], json!({}));
+}
+
+#[test]
+fn the_test_tool_runs() {
+    let root = plant("testtool");
+    let mut s = Session::start(&root);
+    let r = s.call("test", json!({ "paths": ["demo.assay"], "crate_dir": "code", "cases": 4 }));
+    let o = cli(&root, &["test", "--format", "json", "--cases", "4", "--crate-dir", "code", "demo.assay"]);
+    match o.status.code() {
+        Some(0 | 1) => {
+            let want: Value = serde_json::from_slice(&o.stdout).unwrap();
+            assert_eq!(r["result"]["structuredContent"]["report"], want, "{r}");
+        }
+        _ => assert_eq!(r["result"]["isError"], true, "{r}"),
+    }
 }

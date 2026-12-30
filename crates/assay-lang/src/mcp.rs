@@ -5,24 +5,37 @@
 //! the root), so a tool's report is byte for byte what the command prints and the command's own
 //! limits (the conform timeout) apply.
 //!
-//! Threat surface: a client that can call tools can make assay read any file under the root and,
-//! for `test`, build and run generated code against the crate it names, as `assay test` does.
-//! Every path argument is resolved with `realpath` and refused if it leaves the root, so neither
-//! `..` nor a symlink gets out. The only file a tool writes is the `out` of `draft_from_code`,
-//! inside the root, and never over an existing file. There is no network listener, and stdout
-//! carries only protocol: the children's stdout is captured, and logs go to stderr. A spec's
-//! `bind … = rust("DIR")` block is the spec author's own and is followed as `assay` follows it.
+//! Threat surface: a client that can call tools can make assay read any file under the root and
+//! build and run code in a crate inside it. Only `check` runs nothing: `conform`, `rules`,
+//! `coverage`, `test` and `draft_from_code` build the crate (its build scripts and proc macros
+//! run) or run rust-analyzer, `conform` and `test` also run test binaries, and they write the
+//! crate's `target/` (and `test` its `tests/assay.rs` and `assay.regressions`). The tool
+//! descriptions and annotations say so.
+//!
+//! Confinement: every path argument is resolved with `realpath` and refused if it leaves the
+//! root. The children are confined too, through `ASSAY_CONFINE=<root>` (set here, never read from
+//! the client): a directory walk doesn't enter symlinked directories and skips any file whose
+//! real path leaves the root, and a spec's `bind … = rust("DIR")` outside the root is refused.
+//! The only file a tool creates on request is the `out` of `draft_from_code`: a new `.assay`
+//! file in a visible folder inside the root, never over an existing file (the parent is
+//! canonicalized here and resolved again by the child, so a concurrent writer in the root could
+//! swap it in between). There is no network listener, and stdout carries only protocol: the
+//! children's stdout is captured, and logs go to stderr. A child runs in its own process group,
+//! and the call limit kills the group.
 
 use super::*;
+use crate::conform::{run_in_group, GroupError};
 use serde_json::{json, Value};
 use std::io::{BufRead, Read, Write};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 const REFERENCE: &str = include_str!("../../../spec/reference.md");
 const VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// The most a single tool call may take, over any `conform_timeout` inside it.
 const CALL_LIMIT: Duration = Duration::from_secs(1800);
+/// The longest request line read; a longer one is refused and skipped.
+const MAX_LINE: usize = 16 << 20;
 
 pub fn mcp(args: &[String]) -> ExitCode {
     let mut root = ".".to_string();
@@ -57,14 +70,31 @@ pub fn mcp(args: &[String]) -> ExitCode {
         }
     };
     eprintln!("assay mcp: serving {} on stdio", root.display());
-    let server = Server { root, exe };
+    let server = Server { root, exe, limit: CALL_LIMIT };
     let mut out = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
+    let mut input = std::io::stdin().lock();
+    loop {
+        let mut line = Vec::new();
+        match (&mut input).take(MAX_LINE as u64 + 1).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
         }
-        if let Some(reply) = server.handle_line(&line) {
+        let reply = if line.len() > MAX_LINE && !line.ends_with(b"\n") {
+            // Too long: drop the rest of the line, then say so.
+            let mut rest = Vec::new();
+            while let Ok(n) = (&mut input).take(1 << 16).read_until(b'\n', &mut rest) {
+                if n == 0 || rest.ends_with(b"\n") {
+                    break;
+                }
+                rest.clear();
+            }
+            Some(error(Value::Null, -32600, "request line too long"))
+        } else if line.trim_ascii().is_empty() {
+            continue;
+        } else {
+            server.handle_line(&line)
+        };
+        if let Some(reply) = reply {
             if writeln!(out, "{reply}").and_then(|_| out.flush()).is_err() {
                 break;
             }
@@ -77,6 +107,8 @@ struct Server {
     /// The canonical project directory every path must stay inside.
     root: PathBuf,
     exe: PathBuf,
+    /// The most one tool call may run.
+    limit: Duration,
 }
 
 /// A JSON-RPC error: code and message.
@@ -87,19 +119,32 @@ fn bad_params(why: impl Into<String>) -> Rpc {
 }
 
 impl Server {
-    fn handle_line(&self, line: &str) -> Option<Value> {
-        let msg: Value = match serde_json::from_str(line) {
+    fn handle_line(&self, line: &[u8]) -> Option<Value> {
+        let msg: Value = match serde_json::from_slice(line) {
             Ok(m) => m,
             Err(e) => return Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
         };
         if msg.is_array() || !msg.is_object() {
             return Some(error(Value::Null, -32600, "expected one JSON-RPC request object per line"));
         }
+        // An id is a string or a number (MCP forbids null); anything else can't be echoed.
+        if msg.get("id").is_some_and(|id| !(id.is_string() || id.is_number())) {
+            return Some(error(Value::Null, -32600, "id must be a string or a number"));
+        }
         let Some(method) = msg["method"].as_str() else {
-            // A response to something we never sent, or junk: nothing to answer.
+            // A response to something we never sent gets no answer; other junk gets an error.
+            if msg.get("result").is_some() || msg.get("error").is_some() {
+                return None;
+            }
             return msg.get("id").map(|id| error(id.clone(), -32600, "no method"));
         };
+        if msg["jsonrpc"] != "2.0" {
+            return msg.get("id").map(|id| error(id.clone(), -32600, "jsonrpc must be \"2.0\""));
+        }
         let id = msg.get("id").cloned();
+        if id.is_some() && method.starts_with("notifications/") {
+            return id.map(|id| error(id, -32601, &format!("{method} is a notification, not a request")));
+        }
         let result = self.dispatch(method, &msg["params"]);
         // A notification (no id) gets no reply, even a failed one.
         let id = id?;
@@ -290,6 +335,15 @@ impl Server {
             };
         };
         let rel = self.resolve(s, false)?;
+        // A draft is a spec: a `.assay` file, not a hidden or build file such as `.envrc`,
+        // `.cargo/config.toml` or `.git/hooks/…`.
+        if Path::new(&rel).extension().is_none_or(|x| x != "assay")
+            || Path::new(&rel)
+                .components()
+                .any(|c| c.as_os_str().to_string_lossy().starts_with('.') && c.as_os_str() != ".")
+        {
+            return Err(bad_params(format!("{s}: out must be a `.assay` file in a visible folder")));
+        }
         // The CLI refuses an existing file too; refusing here names the reason for the client.
         if self.root.join(&rel).exists() {
             return Err(bad_params(format!("{s} exists: draft_from_code never overwrites a file")));
@@ -347,42 +401,21 @@ impl Server {
         })
     }
 
-    /// Runs this binary with `argv` in the root: (exit code, stdout, stderr).
+    /// Runs this binary with `argv` in the root, in its own process group: (exit code, stdout,
+    /// stderr). Past the limit the whole group is killed, so cargo, test binaries and
+    /// rust-analyzer don't outlive the call.
     fn spawn(&self, argv: &[String]) -> Result<(Option<i32>, String, String), String> {
-        let mut child = Command::new(&self.exe)
-            .args(argv)
-            .current_dir(&self.root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("can't run assay: {e}"))?;
-        let drain = |r: Option<Box<dyn Read + Send>>| {
-            std::thread::spawn(move || {
-                let mut s = Vec::new();
-                if let Some(mut r) = r {
-                    let _ = r.read_to_end(&mut s);
-                }
-                String::from_utf8_lossy(&s).to_string()
-            })
-        };
-        let out = drain(child.stdout.take().map(|s| Box::new(s) as _));
-        let err = drain(child.stderr.take().map(|s| Box::new(s) as _));
-        let start = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(s)) => break s,
-                Ok(None) if start.elapsed() > CALL_LIMIT => {
-                    // Our own child, by the handle we hold.
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("stopped after {} seconds", CALL_LIMIT.as_secs()));
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Err(e) => return Err(format!("waiting for assay: {e}")),
-            }
-        };
-        Ok((status.code(), out.join().unwrap_or_default(), err.join().unwrap_or_default()))
+        let mut cmd = Command::new(&self.exe);
+        cmd.args(argv).current_dir(&self.root).env("ASSAY_CONFINE", &self.root);
+        match run_in_group(cmd, self.limit) {
+            Ok(o) => Ok((
+                o.status.code(),
+                String::from_utf8_lossy(&o.stdout).to_string(),
+                String::from_utf8_lossy(&o.stderr).to_string(),
+            )),
+            Err(GroupError::Spawn(e)) => Err(format!("can't run assay: {e}")),
+            Err(GroupError::TimedOut) => Err(format!("stopped after {} seconds", self.limit.as_secs())),
+        }
     }
 }
 
@@ -404,31 +437,42 @@ fn codes() -> String {
 fn tools() -> Vec<Value> {
     let paths = json!({ "type": "array", "items": { "type": "string" }, "description": "spec files or directories, relative to the root" });
     let crate_dir = json!({ "type": "string", "description": "the Rust crate, relative to the root, if no `bind … = rust(\"DIR\")` block names it" });
-    let tool = |name: &str, description: &str, props: Value, required: Vec<&str>| {
+    // MCP tool annotations (2025-06-18). None of these reaches the network.
+    let tool = |name: &str,
+                description: &str,
+                props: Value,
+                required: Vec<&str>,
+                read_only: bool,
+                destructive: bool| {
+        let mut annotations = json!({ "readOnlyHint": read_only, "openWorldHint": false });
+        if !read_only {
+            annotations["destructiveHint"] = json!(destructive);
+        }
         json!({
             "name": name,
             "description": description,
+            "annotations": annotations,
             "inputSchema": { "type": "object", "properties": props, "required": required, "additionalProperties": false },
         })
     };
     vec![
-        tool("check", "Report errors and warnings in .assay files, as `assay check --format json`. Writes nothing.",
-            json!({ "paths": paths }), vec![]),
-        tool("conform", "Compare the spec with the Rust code its `bind` block names: what conforms, what is planned and what differs. Builds a probe crate with cargo under the conform timeout; writes nothing in the project.",
-            json!({ "paths": paths, "crate_dir": crate_dir }), vec!["paths"]),
-        tool("rules", "Check the spec's `rules` and `effects` against facts read from the Rust code (needs rust-analyzer). Writes nothing.",
-            json!({ "paths": paths, "crate_dir": crate_dir }), vec!["paths"]),
-        tool("coverage", "How much of the Rust code the spec covers. Writes nothing.",
+        tool("check", "Report errors and warnings in .assay files, as `assay check --format json`. Read-only: it reads the spec files under the root and runs no project code.",
+            json!({ "paths": paths }), vec![], true, false),
+        tool("conform", "Compare the spec with the Rust code its `bind` block names: what conforms, what is planned and what differs. RUNS PROJECT CODE: it builds the crate with cargo (which runs the crate's and its dependencies' build scripts and proc macros) and runs a probe test binary, under the conform timeout. Writes the crate's `target/` directory.",
+            json!({ "paths": paths, "crate_dir": crate_dir }), vec!["paths"], false, false),
+        tool("rules", "Check the spec's `rules` and `effects` against facts read from the Rust code (needs rust-analyzer). RUNS PROJECT CODE: rust-analyzer builds the crate, which runs its build scripts and proc macros. Writes a cache under the crate's `target/assay/facts`.",
+            json!({ "paths": paths, "crate_dir": crate_dir }), vec!["paths"], false, false),
+        tool("coverage", "How much of the Rust code the spec covers (needs rust-analyzer). RUNS PROJECT CODE: rust-analyzer builds the crate, which runs its build scripts and proc macros. Writes a cache under the crate's `target/assay/facts`.",
             json!({ "paths": paths, "crate_dir": crate_dir, "all": { "type": "boolean", "description": "list every item" },
-                    "min": { "type": "number", "description": "exit status 1 if less than this percent of public items is covered (0-100)" } }), vec!["paths"]),
-        tool("test", "Emit the spec's checks as Rust tests into the crate's tests/assay.rs and RUN them with cargo: this builds and executes generated code, and writes tests/assay.rs, assay.regressions and target/ in the crate. Reports each check: holds, violated, vacuous or unchecked.",
+                    "min": { "type": "number", "description": "exit status 1 if less than this percent of public items is covered (0-100)" } }), vec!["paths"], false, false),
+        tool("test", "Emit the spec's checks as Rust tests into the crate's tests/assay.rs and RUN them with cargo: this builds and executes generated code and the crate's build scripts. Overwrites tests/assay.rs and writes assay.regressions and target/ in the crate. Reports each check: holds, violated, vacuous or unchecked.",
             json!({ "paths": paths, "crate_dir": crate_dir,
                     "seed": { "type": "integer", "minimum": 0, "description": "run seed" },
-                    "cases": { "type": "integer", "minimum": 0, "description": "cases per check (default 256)" } }), vec!["paths"]),
-        tool("draft_from_code", "Write a first spec for a Rust crate from its public items and code facts. Without `out` it returns the draft and writes nothing; with `out` (a new file inside the root) it writes it, and refuses to overwrite.",
+                    "cases": { "type": "integer", "minimum": 0, "description": "cases per check (default 256)" } }), vec!["paths"], false, true),
+        tool("draft_from_code", "Write a first spec for a Rust crate from its public items and code facts. RUNS PROJECT CODE: it runs rust-analyzer (which builds the crate, running its build scripts and proc macros) and `git status` in the crate. Without `out` it returns the draft and writes nothing in the project but rust-analyzer's cache under the crate's `target/`; with `out` (a new `.assay` file inside the root) it also writes the draft there, and refuses to overwrite.",
             json!({ "from_code": { "type": "string", "description": "the crate directory, relative to the root" },
                     "package": { "type": "string", "description": "the package, if the directory holds several" },
-                    "out": { "type": "string", "description": "a new file to write the draft to, relative to the root" } }), vec!["from_code"]),
+                    "out": { "type": "string", "description": "a new `.assay` file to write the draft to, relative to the root" } }), vec!["from_code"], false, false),
     ]
 }
 
@@ -438,7 +482,7 @@ mod tests {
 
     fn server() -> Server {
         let root = std::env::temp_dir().canonicalize().unwrap();
-        Server { root, exe: PathBuf::from("assay") }
+        Server { root, exe: PathBuf::from("assay"), limit: CALL_LIMIT }
     }
 
     #[test]
@@ -467,8 +511,37 @@ mod tests {
     #[test]
     fn a_notification_gets_no_reply_and_junk_gets_an_error() {
         let s = server();
-        assert!(s.handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
-        assert_eq!(s.handle_line("{nope").unwrap()["error"]["code"], -32700);
-        assert_eq!(s.handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"zzz"}"#).unwrap()["error"]["code"], -32601);
+        assert!(s.handle_line(br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
+        assert_eq!(s.handle_line(b"{nope").unwrap()["error"]["code"], -32700);
+        assert_eq!(s.handle_line(br#"{"jsonrpc":"2.0","id":1,"method":"zzz"}"#).unwrap()["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn the_call_limit_kills_the_whole_process_group() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("assay-mcp-group-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A "tool" that starts a grandchild, records its pid and waits.
+        let script = dir.join("tool.sh");
+        std::fs::write(&script, format!("#!/bin/sh\nsleep 600 &\necho $! > {}/pid\nwait\n", dir.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let s = Server { root: dir.canonicalize().unwrap(), exe: script, limit: Duration::from_millis(500) };
+        let r = s.spawn(&[]);
+        assert!(r.is_err_and(|e| e.contains("stopped after")));
+        let pid = std::fs::read_to_string(dir.join("pid")).unwrap().trim().to_string();
+        // The grandchild is gone (killed with the group), not orphaned.
+        let mut gone = false;
+        for _ in 0..50 {
+            if !Path::new(&format!("/proc/{pid}")).exists()
+                || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|t| t.contains(") Z"))
+            {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(gone, "grandchild {pid} survived the kill");
     }
 }

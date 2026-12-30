@@ -166,14 +166,43 @@ fn fmt(args: &[String]) -> ExitCode {
     }
 }
 
-/// Collects spec files. `explicit` is true for a file named on the command line.
+/// The canonical root `assay mcp` confines its children to (`ASSAY_CONFINE`), if it set one.
+/// Only that server sets it; nothing a client sends can.
+fn confine_root() -> Option<PathBuf> {
+    std::env::var_os("ASSAY_CONFINE").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// Whether `p` may be read under the confinement: always, outside MCP mode; inside it, only if
+/// its real path is under the root. A refusal is noted on stderr.
+fn confined(p: &Path) -> bool {
+    let Some(root) = confine_root() else { return true };
+    match p.canonicalize() {
+        Ok(real) if real.starts_with(&root) => true,
+        _ => {
+            eprintln!("{}: skipped, it is outside the root", shown(p));
+            false
+        }
+    }
+}
+
+/// Collects spec files. `explicit` is true for a file named on the command line. Under
+/// `ASSAY_CONFINE` (MCP mode) a symlinked directory is not entered, and a path whose real path
+/// leaves the root is skipped.
 fn collect(p: &Path, out: &mut Vec<(PathBuf, bool)>, explicit: bool) {
+    if !confined(p) {
+        return;
+    }
     if p.is_dir() {
         let mut entries: Vec<PathBuf> =
             std::fs::read_dir(p).map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default();
         entries.sort();
         for e in entries {
             let name = e.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if confine_root().is_some() && e.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) && e.is_dir()
+            {
+                eprintln!("{}: skipped, a symlinked directory", shown(&e));
+                continue;
+            }
             if e.is_dir()
                 && (name.starts_with('.')
                     || matches!(name.as_str(), "target" | "node_modules" | "venv" | "__pycache__"))
@@ -473,7 +502,7 @@ fn lowered_with(paths: &[String], cmd: &str, all: bool, dir: Option<&Path>) -> R
             None => by_project.push((proj, vec![f])),
         }
     }
-    Ok(by_project
+    let lowered: Vec<Lowered> = by_project
         .into_iter()
         .map(|(proj, files)| {
             let module = if all { assay_ir::lower_all(&proj.an, &files) } else { assay_ir::lower(&proj.an, &files) };
@@ -515,7 +544,23 @@ fn lowered_with(paths: &[String], cmd: &str, all: bool, dir: Option<&Path>) -> R
                 rules,
             }
         })
-        .collect())
+        .collect();
+    // In MCP mode a spec's `bind … = rust("DIR")` must stay inside the root as well.
+    if dir.is_none() {
+        if let Some(root) = confine_root() {
+            for l in &lowered {
+                let Some(c) = &l.crate_dir else { continue };
+                if !c.canonicalize().is_ok_and(|r| r.starts_with(&root)) {
+                    eprintln!(
+                        "assay {cmd}: the spec binds the Rust crate `{}`, which is outside the root: refused (name a crate_dir inside the root)",
+                        c.display()
+                    );
+                    return Err(ExitCode::from(2));
+                }
+            }
+        }
+    }
+    Ok(lowered)
 }
 
 /// Whether `dir` holds the crate a `bind` block names: the same folder, or another copy of the
