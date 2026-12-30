@@ -214,6 +214,7 @@ pub const CODES: &[Code] = &[
         "an attribute argument that isn't one of its values",
         "Use one of the values the attribute accepts (reference §14).",
     ),
+    c("N011", "two_keys", "a store frame with two `@key` columns", "A table has one key: keep `@key` on one column."),
     c("T001", "type_mismatch", "a type mismatch", "Make the expression's type the one expected."),
     c("T002", "missing_field", "a record construction missing a field", "Give the missing field a value."),
     c("U001", "unit_mismatch", "incompatible units", "Convert one side so the units agree."),
