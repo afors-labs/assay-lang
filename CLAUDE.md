@@ -18,6 +18,11 @@ Assay is a spec language for checks that run against code (Rust engine, tree-sit
 - **Formatting and lints:** `cargo fmt --all`; fix clippy warnings rather than silence them.
 - **No copied code.** Write it here, or depend on a crate.
 - **Secrets** never go in the repo, argv or logs.
+- **The gate finds the secret scanner through one setting, `AFORS_SECRET_SCANNER`** (C25): the path
+  of the scanner binary (`vaksam`). If it's set but isn't an executable file, the gate exits 2; it
+  never falls back. Unset, it uses the build of vaksam's `origin/dev` under
+  `~/src/afors-labs/vaksam/.local/scanner/`, then the newest build there, then `vaksam` or `thane`
+  on PATH. With none found it prints a notice and skips the scan.
 - **Branches:** work from `dev` and open PRs against `dev`.
 - **Plans and decisions live in the company repo** (`afors_labs`). No business, market or
   competitor text in this repo.
