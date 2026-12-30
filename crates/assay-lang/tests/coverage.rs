@@ -367,8 +367,8 @@ fn a_library_and_binary_keep_the_binarys_modules_out_of_the_api() {
         "libbin",
         "",
         &[
-            ("src/lib.rs", "pub fn api() {}\npub struct Config;\n"),
-            ("src/main.rs", "mod cli;\npub struct Config;\nfn main() {\n    cli::run();\n}\n"),
+            ("src/lib.rs", "pub fn api() {}\npub struct Config;\nimpl Config {\n    pub fn new() {}\n}\n"),
+            ("src/main.rs", "mod cli;\npub struct Config;\nimpl Config {\n    pub fn new() {}\n}\nfn main() {\n    cli::run();\n}\n"),
             ("src/cli.rs", "mod args;\npub fn run() {}\npub struct Args;\n"),
             ("src/cli/args.rs", "pub fn parse() {}\n"),
         ],
@@ -386,12 +386,16 @@ fn a_library_and_binary_keep_the_binarys_modules_out_of_the_api() {
     let mut c = vis("Config");
     c.sort_unstable();
     assert_eq!(c, ["crate", "public"], "{v:?}");
+    // And so are their methods: each follows the `Config` on its own side.
+    let mut n = vis("Config::new");
+    n.sort_unstable();
+    assert_eq!(n, ["crate", "public"], "{v:?}");
 }
 
 /// A re-export of another crate's module isn't a local module of the same name.
 #[test]
 fn a_re_export_of_another_crates_module_does_not_widen_a_local_one() {
-    let lib = "mod error {\n    pub fn f() {}\n}\npub use std::fmt::*;\npub use std::io as error2;\n";
+    let lib = "mod error {\n    pub fn f() {}\n}\npub use std::fmt::*;\npub use std::error as e2;\n";
     let dir = plant_crate("foreign", "", &[("src/lib.rs", lib)]);
     assert_eq!(visibilities(&dir)["f"], "crate");
     let lib = "mod error {\n    pub fn f() {}\n}\npub use std::error::*;\n";
@@ -415,6 +419,12 @@ mod m {
     mod n {
         pub fn in_n() {}
     }
+    pub use crate::far::deeper as r;
+}
+mod far {
+    pub mod deeper {
+        pub fn in_deeper() {}
+    }
 }
 pub use m::*;
 ";
@@ -423,6 +433,8 @@ pub use m::*;
     assert_eq!(v["in_sub"], "public");
     assert_eq!(v["in_p"], "public");
     assert_eq!(v["in_n"], "public");
+    // `deeper` isn't a child of `m`: only `pub use crate::far::deeper as r` reaches it.
+    assert_eq!(v["in_deeper"], "public");
 }
 
 /// A method belongs to the type its `impl` names, by symbol, not by a bare name.
@@ -488,4 +500,28 @@ fn the_json_has_no_notes_when_no_lookup_missed() {
     let o = assay(&dir, &["coverage", "demo.assay", "--format", "json"]);
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert!(v.get("notes").is_none() && !text(&o).contains("note:"), "{}", text(&o));
+}
+
+/// A binary at a path of its own (`[[bin]] path = …`) is as much the binary's as `src/main.rs`.
+#[test]
+fn a_binary_at_its_own_path_has_no_public_items() {
+    let dir = plant_crate(
+        "binpath",
+        "",
+        &[
+            ("src/lib.rs", "pub fn api() {}\n"),
+            ("tools/x.rs", "mod helpers;\npub fn go() {}\nfn main() {}\n"),
+            ("tools/helpers.rs", "pub fn help() {}\n"),
+        ],
+    );
+    std::fs::write(
+        dir.join("code/Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"x\"\npath = \"tools/x.rs\"\n",
+    )
+    .unwrap();
+    let v = parts(&dir);
+    let vis = |n: &str| -> Vec<&str> { v.iter().filter(|(k, _)| k == n).map(|(_, v)| v.as_str()).collect() };
+    assert_eq!(vis("api"), ["public"], "{v:?}");
+    assert_eq!(vis("go"), ["crate"], "{v:?}");
+    assert_eq!(vis("help"), ["crate"], "{v:?}");
 }
