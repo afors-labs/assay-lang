@@ -26,10 +26,20 @@ printf '[package]\nname = "zz"\nversion = "0.0.0"\n[dependencies]\nnot-fetched-s
 printf 'version = 4\n\n[[package]]\nname = "not-fetched-selftest-crate"\nversion = "9.9.9"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "0000000000000000000000000000000000000000000000000000000000000000"\n\n[[package]]\nname = "zz"\nversion = "0.0.0"\ndependencies = ["not-fetched-selftest-crate"]\n' > "$tmp/nodeps/examples/zz/Cargo.lock"
 expect "unfetched dependencies -> 2" 2 "cargo fetch --locked" -- "$here/scripts/gate" "$tmp/nodeps"
 
+# AFORS_SECRET_SCANNER (C25): a bad setting is exit 2 and never falls through; a scanner that fails is RED.
+printf '#!/bin/sh\nexit 0\n' > "$tmp/not-executable"
+for bad in "$tmp/no-such-scanner" "$tmp/not-executable" ""; do
+  expect "AFORS_SECRET_SCANNER='${bad##*/}' -> 2" 2 "AFORS_SECRET_SCANNER is not an executable file" -- \
+    env "AFORS_SECRET_SCANNER=$bad" "$here/scripts/gate" "$here"
+done
+printf '#!/bin/sh\ncat >/dev/null\nexit 1\n' > "$tmp/fake-scanner"; chmod +x "$tmp/fake-scanner"
+
 if [ "${1:-}" = "--full" ]; then
   copy "$tmp/badcheck"
   printf 'this is not valid assay\n' > "$tmp/badcheck/examples/zz-bad.assay"
   expect "bad example -> 1 naming check-examples" 1 "GATE RED: check-examples" -- "$here/scripts/gate" "$tmp/badcheck"
+  expect "AFORS_SECRET_SCANNER fake scanner exits 1 -> 1 naming secret-scan" 1 "GATE RED: secret-scan" -- \
+    env "AFORS_SECRET_SCANNER=$tmp/fake-scanner" "$here/scripts/gate" "$here"
   expect "clean tree -> 0" 0 "GATE GREEN" -- "$here/scripts/gate" "$here"
 else
   echo "SELFTEST INCOMPLETE: pass --full for the clean-tree and later-step cases"
