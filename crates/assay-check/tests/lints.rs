@@ -186,7 +186,7 @@ fn formula_entries_can_name_the_operations_inputs() {
 /// vocabulary lists must be one it reads, or N010 would reject a value the editor completes.
 #[test]
 fn every_unimplemented_level_the_vocabulary_lists_is_accepted() {
-    let attr = assay_check::vocab::vocab().attribute.iter().find(|a| a.name == "unimplemented").unwrap().clone();
+    let attr = assay_check::vocab::vocab().attribute.iter().find(|a| a.name == "unimplemented").unwrap();
     assert!(!attr.values.is_empty());
     for v in &attr.values {
         let got = lints(&format!("\n@unimplemented({v})\ncomponent X {{}}\n"));
