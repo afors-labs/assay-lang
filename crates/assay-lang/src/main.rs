@@ -18,6 +18,7 @@ use std::process::ExitCode;
 mod conform;
 mod coverage;
 mod draft;
+mod mcp;
 mod report;
 mod rules;
 
@@ -69,6 +70,11 @@ const USAGE: &str = "usage:
       --package NAME             the package, if DIR holds several (a workspace)
       --out FILE                 write to FILE (default: print); refuses if FILE exists
       --force                    overwrite FILE with a new draft
+  assay mcp                      serve assay's commands as tools over the Model Context Protocol (JSON-RPC on
+                                 stdin and stdout), for an AI client: check, conform, rules, coverage, test and
+                                 draft_from_code, with the reference and codes as resources. A client config:
+                                 {\"command\": \"assay\", \"args\": [\"mcp\", \"--root\", \"/path/to/project\"]}
+      --root DIR                 the project directory every path must stay inside (default: .)
   assay fmt [file-or-dir]...     format .assay files in place (default: .)
       --check                    only list the files that would change; exit 1 if any
   assay explain <word>           explain a keyword, std function, attribute, effect or lint
@@ -97,6 +103,7 @@ fn main() -> ExitCode {
         Some("rules") => rules::rules(&args[1..]),
         Some("coverage") => coverage::coverage(&args[1..]),
         Some("draft") => draft::draft(&args[1..]),
+        Some("mcp") => mcp::mcp(&args[1..]),
         Some("explain") if args.len() == 2 => explain(&args[1]),
         Some("lints") => list_lints(),
         Some("keywords") => keywords(),

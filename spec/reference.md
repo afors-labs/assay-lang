@@ -967,6 +967,43 @@ a result with `suppressions: [{ "kind": "inSource" }]`.
 Every path is relative to the directory the command ran in (with `..` for a file outside it) and
 uses `/`; there is never an absolute path in the SARIF.
 
+### 15.3 The MCP server
+
+`assay mcp [--root DIR]` serves the commands to an AI client over the Model Context Protocol, on
+stdio: one JSON-RPC 2.0 message per line on stdin, replies on stdout, logs on stderr. There is no
+network listener. `--root` (default `.`) is the project directory; every path a client gives is
+relative to it.
+
+A client config, for any client that starts an MCP server from a command:
+
+```json
+{ "mcpServers": { "assay": { "command": "assay", "args": ["mcp", "--root", "/path/to/project"] } } }
+```
+
+`initialize` answers protocol version `2025-06-18` (or the client's, if it is `2025-03-26` or
+`2024-11-05`), the `tools` and `resources` capabilities and `serverInfo` with assay's version. An
+unknown method is error -32601, bad parameters -32602.
+
+**Tools.** `check`, `conform`, `rules`, `coverage` and `test` take what the command takes: `paths`
+(spec files or directories), `crate_dir`, and for `coverage` `all` and `min`, for `test` `seed` and
+`cases`. Each runs the command with `--format json` and returns the §15.2 report as
+`structuredContent.report` (with the command's `exit_code`), the same JSON as text content, and a
+one-line summary. `draft_from_code` takes `from_code`, `package` and `out`. `ir`, `graph`, `fmt` and
+`check --fix` are not tools.
+
+**Resources.** `assay://reference` is this document and `assay://codes` its §15 (the codes and the
+lints), both read-only.
+
+**Safety.**
+- Every path is resolved with `realpath` and refused (-32602) if it is outside the root, by `..`,
+  an absolute path or a symlink.
+- No tool writes except `draft_from_code` with an explicit `out`: a new file inside the root, never
+  over an existing one. `test` emits and runs generated tests, so it writes `tests/assay.rs`,
+  `assay.regressions` and `target/` in the crate, and its description says it runs code.
+- `conform` keeps `[check] conform_timeout`, and no call runs longer than 30 minutes.
+- A spec's own `bind … = rust("DIR")` is followed as the commands follow it, so open only projects
+  whose specs you trust.
+
 ## 16. Change classification
 
 `assay diff` classifies each change by entry name:
