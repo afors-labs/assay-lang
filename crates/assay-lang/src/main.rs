@@ -492,6 +492,9 @@ fn lowered_with(paths: &[String], cmd: &str, all: bool, dir: Option<&Path>) -> R
                 _ => Severity::Info,
             };
             let coverage_min = proj.manifest.check.as_ref().and_then(|c| c.coverage_min).map(|m| m.0);
+            let conform_timeout = std::time::Duration::from_secs(
+                proj.manifest.check.as_ref().and_then(|c| c.conform_timeout).unwrap_or(300),
+            );
             let rules = assay_facts::rules::read(&proj.an, &files, rust.as_ref());
             Lowered {
                 module,
@@ -500,6 +503,7 @@ fn lowered_with(paths: &[String], cmd: &str, all: bool, dir: Option<&Path>) -> R
                 locs: conform::spec_locations(&proj.an, &files),
                 unimplemented,
                 coverage_min,
+                conform_timeout,
                 item_unimplemented: conform::item_levels(&proj.an, &files),
                 rules,
             }
@@ -534,6 +538,8 @@ struct Lowered {
     unimplemented: Severity,
     /// `[check] coverage_min`, as a percentage.
     coverage_min: Option<f64>,
+    /// `[check] conform_timeout`: how long each cargo build or run of the probe crate may take.
+    conform_timeout: std::time::Duration,
     /// Items with their own `@unimplemented(level)`, by qualified name.
     item_unimplemented: HashMap<String, Severity>,
     /// The `rules` entries and `effects` lines, to check against facts read from the code.

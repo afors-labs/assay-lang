@@ -44,6 +44,8 @@ pub struct CheckConfig {
     /// The least percentage of public code the spec covers or reaches that `assay coverage` accepts
     /// (0 to 100). Absent: no gate.
     pub coverage_min: Option<CoverageMin>,
+    /// Seconds `assay conform` lets each cargo build or run of its probe crate take (default 300).
+    pub conform_timeout: Option<u64>,
 }
 
 /// A percentage, 0 to 100, written as an integer or a float.

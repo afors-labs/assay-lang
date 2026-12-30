@@ -43,6 +43,10 @@ fn lower_with(an: &Analysis, files: &[FileId], all: bool) -> Module {
                         ..
                     }
                     | ast::ItemKind::Sketch { .. } => need.need_iface(q, id),
+                    // A store's frames have row types in the code, whether or not a check reads them.
+                    ast::ItemKind::Store { .. } => {
+                        need.stores.insert(q, id);
+                    }
                     _ => {}
                 }
             }

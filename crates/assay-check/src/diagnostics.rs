@@ -563,6 +563,7 @@ impl<'a> Checker<'a> {
             ItemKind::Store { frames, .. } => {
                 for f in frames {
                     self.frame(id, f);
+                    self.one_key(f);
                 }
             }
             ItemKind::Frame(f) => self.frame(id, f),
@@ -624,6 +625,22 @@ impl<'a> Checker<'a> {
         }
         if let Some(e) = &f.effects {
             self.effects(e);
+        }
+    }
+
+    /// N011: a table has one key; the lowering would silently keep the last `@key` column.
+    fn one_key(&mut self, f: &Frame) {
+        let keys: Vec<_> = f.fields.iter().filter(|c| c.ty.attrs.iter().any(|a| a.name.text == "key")).collect();
+        for c in keys.iter().skip(1) {
+            self.push(
+                c.name.span,
+                Severity::Error,
+                "N011",
+                format!(
+                    "a table has one key: `{}` and `{}` are both marked `@key` in `{}`",
+                    keys[0].name.text, c.name.text, f.name.text
+                ),
+            );
         }
     }
 
