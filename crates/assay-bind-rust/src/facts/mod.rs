@@ -169,8 +169,14 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
             }
         } else if sym.is_function() {
             for e in effects::of(&sym.path()) {
-                f.uses.push(Use { effect: e.to_string(), via: sym.shown(), at: loc(o.start) });
-                uses.push(o.start);
+                let found = if *e == "db" { database(syn, sym.name(), o.start) } else { vec![e.to_string()] };
+                if found.len() == 1 && found[0] == "db" {
+                    facts.notes.push(coarse_note(syn, &loc(o.start), &sym.shown(), o.start));
+                }
+                for effect in found {
+                    f.uses.push(Use { effect, via: sym.shown(), at: loc(o.start) });
+                    uses.push(o.start);
+                }
             }
         }
     }
@@ -249,6 +255,63 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
         }
     }
     facts.functions.extend(fns.into_iter().map(|r| r.f));
+}
+
+/// What a call into a database client does, from the SQL it was given:
+/// `db.read(t)` / `db.write(t)` for each table a literal names, nothing for the rest of a
+/// statement that did (`.bind(x)`, `.execute(&pool)`), `db.connect` for a call that only opens,
+/// commits or closes, and `db`, any table, for the rest (SQL built at runtime, a query builder,
+/// a literal the scanner can't read).
+fn database(syn: &syntax::Syntax, name: &str, at: Pos) -> Vec<String> {
+    let call = syn.sql.iter().find(|c| c.at == at);
+    if let Some(call) = call {
+        // A value bound to a placeholder isn't SQL, whatever it says.
+        if !name.starts_with("bind") {
+            if let Some(access) = call.literal.as_deref().and_then(sql::scan) {
+                return access.iter().map(sql::Access::effect).collect();
+            }
+        }
+        if call.chained {
+            return Vec::new();
+        }
+    }
+    if CONNECTION.contains(&name) {
+        return vec!["db.connect".into()];
+    }
+    vec!["db".into()]
+}
+
+/// Calls into a client that touch no table: opening and closing connections and transactions.
+const CONNECTION: &[&str] = &[
+    "begin",
+    "commit",
+    "rollback",
+    "connect",
+    "connect_with",
+    "connect_lazy",
+    "connect_lazy_with",
+    "acquire",
+    "close",
+    "ping",
+    "transaction",
+    "build_transaction",
+    "begin_transaction",
+    "start_transaction",
+    "begin_with",
+    "transaction_async",
+    "open",
+    "open_in_memory",
+    "establish",
+    "new",
+];
+
+/// Why a database call is coarse, for the facts' notes.
+fn coarse_note(syn: &syntax::Syntax, at: &Loc, via: &str, pos: Pos) -> String {
+    let why = match syn.sql.iter().find(|c| c.at == pos) {
+        Some(c) if c.literal.is_some() => "its SQL isn't a statement on named tables the scanner reads",
+        _ => "it has no SQL string literal (built at runtime, or a query builder)",
+    };
+    format!("{at}: `{via}` may touch any table: {why}")
 }
 
 /// Whether the `let` binding at `at` holds the guard or transaction (its type says so), so the

@@ -83,15 +83,15 @@ fn facts() -> Facts {
     };
     let mut handle = func("Api::handle", "Api::handle", "", Some("Api"));
     handle.refs.push(Ref { to: "shop::Shop::place".into(), at: at(10) });
-    handle.uses.push(uses("db", "sqlx::query", 11));
+    handle.uses.push(uses("db.write(orders)", "sqlx::query", 11));
     let mut legacy = func("Api::legacy", "Api::legacy", "", Some("Api"));
-    legacy.uses.push(uses("db", "sqlx::query", 20));
+    legacy.uses.push(uses("db.write(orders)", "sqlx::query", 20));
     // Api calls its own helper, which calls Relay: a direct reference, one step removed.
     handle.refs.push(Ref { to: "Api::helper".into(), at: at(71) });
     let mut helper = func("Api::helper", "Api::helper", "", Some("Api"));
     helper.refs.push(Ref { to: "Relay#".into(), at: at(70) });
     let mut place = func("shop::Shop::place", "Shop::place", "shop", Some("Shop"));
-    place.uses.push(uses("db", "sqlx::query", 30));
+    place.uses.push(uses("db.write(orders)", "sqlx::query", 30));
     place.refs.push(Ref { to: "Api::handle".into(), at: at(31) });
     let mut send = func("Relay::send", "Relay::send", "", Some("Relay"));
     send.uses.push(uses("net", "reqwest::get", 40));
@@ -188,7 +188,7 @@ fn a_rule_about_a_component_the_code_lacks_is_planned() {
 #[test]
 fn effects_lines_hold_or_name_what_they_forbid() {
     let vs = verdicts(Ok(&facts()));
-    // Shop writes the database, which its list allows (`db` is any database access).
+    // Shop writes `orders`, which its list allows.
     assert_eq!(get(&vs, "Shop_effects").status, Status::Holds);
     let v = get(&vs, "Relay_effects");
     assert_eq!(v.status, Status::Violated);
@@ -197,7 +197,7 @@ fn effects_lines_hold_or_name_what_they_forbid() {
         "{}",
         v.sites[0].message
     );
-    assert!(v.sites[0].message.contains("`effects db.write` doesn't allow it"), "{}", v.sites[0].message);
+    assert!(v.sites[0].message.contains("`effects db.write(orders)` doesn't allow it"), "{}", v.sites[0].message);
 }
 
 #[test]
@@ -242,4 +242,123 @@ fn only_via_follows_a_path_through_a_helper_of_a_as_a_violation() {
 fn only_via_takes_except_like_the_other_rules() {
     let vs = verdicts(Ok(&facts()));
     assert_eq!(get(&vs, "via_excepted").status, Status::Excepted);
+}
+
+/// Shop's `effects db.write(orders)` and an `only_effect` by table, against functions that touch
+/// different tables.
+const TABLES_SPEC: &str = r#"package shop
+
+store db: postgres { frame orders { id: id @key } }
+component Shop {
+    effects db.write(orders)
+}
+component Outbox {
+    effects db.write(outbox), db.read
+}
+component Reader {
+    effects db.read(orders)
+}
+component Cols {
+    effects db.write(orders.status)
+}
+component Gate {
+    effects db.read, db.write(orders)
+}
+
+rules {
+    only_outbox: only_effect(Outbox, db.write(outbox))
+    only_outbox_col: only_effect(Outbox, db.write(outbox.sent))
+}
+
+bind shop = rust("x") {
+    Shop = module("crate::shop")
+    Outbox = module("crate::outbox")
+    Reader = module("crate::reader")
+    Cols = module("crate::cols")
+    Gate = module("crate::gate")
+}
+"#;
+
+fn table_verdicts(functions: Vec<Function>) -> Vec<Verdict> {
+    let facts = Facts { language: "rust".into(), package: "shop".into(), functions, ..Facts::default() };
+    let mut an = Analysis::new();
+    an.set_files([(PathBuf::from("/t/shop.assay"), TABLES_SPEC.to_string())]);
+    let f = an.file_id(std::path::Path::new("/t/shop.assay")).unwrap();
+    let binding = binding_for(&an, "shop", "rust");
+    read(&an, &[f], binding.as_ref()).check(Ok(&facts))
+}
+
+fn in_module(name: &str, module: &str, effects: &[&str]) -> Function {
+    let mut f = func(&format!("{module}::{name}"), name, module, None);
+    for (i, e) in effects.iter().enumerate() {
+        f.uses.push(uses(e, "sqlx::query", 10 + i as u32));
+    }
+    f
+}
+
+#[test]
+fn effects_by_table_hold_for_the_listed_table_and_fail_for_another() {
+    let vs = table_verdicts(vec![
+        in_module("place", "shop", &["db.write(orders)", "db.write(orders.status)", "db.connect"]),
+        in_module("scan", "reader", &["db.read(orders)"]),
+        in_module("sync", "outbox", &["db.write(outbox.sent)", "db.read(stock)"]),
+        in_module("set", "cols", &["db.write(orders.status)"]),
+        in_module("gate", "gate", &["db.read(stock)", "db.write(orders)"]),
+    ]);
+    for ok in ["Shop_effects", "Reader_effects", "Outbox_effects", "Cols_effects", "Gate_effects"] {
+        assert_eq!(get(&vs, ok).status, Status::Holds, "{ok}: {:?}", get(&vs, ok).sites);
+    }
+    let vs = table_verdicts(vec![
+        in_module("place", "shop", &["db.write(orders)", "db.write(stock)"]),
+        in_module("scan", "reader", &["db.write(orders)"]),
+        in_module("set", "cols", &["db.write(orders)"]),
+    ]);
+    let v = get(&vs, "Shop_effects");
+    assert_eq!(v.status, Status::Violated);
+    assert_eq!(v.sites.len(), 1, "{:?}", v.sites);
+    assert_eq!(v.sites[0].at.line, 11);
+    assert!(v.sites[0].message.contains("writes table `stock`"), "{}", v.sites[0].message);
+    assert!(v.sites[0].message.contains("`effects db.write(orders)` doesn't allow it"), "{}", v.sites[0].message);
+    assert_eq!(get(&vs, "Reader_effects").status, Status::Violated, "a read-only list forbids a write");
+    assert_eq!(get(&vs, "Cols_effects").status, Status::Violated, "a column list forbids a whole-table write");
+}
+
+#[test]
+fn unreadable_sql_fails_closed_against_a_list_of_tables() {
+    let vs = table_verdicts(vec![
+        in_module("place", "shop", &["db"]),
+        in_module("gate", "gate", &["db"]),
+        in_module("sync", "outbox", &["db"]),
+    ]);
+    let v = get(&vs, "Shop_effects");
+    assert_eq!(v.status, Status::Violated);
+    assert!(v.sites[0].message.contains("uses the database"), "{}", v.sites[0].message);
+    // An entry that names no table, as before, allows any access.
+    assert_eq!(get(&vs, "Gate_effects").status, Status::Holds);
+}
+
+#[test]
+fn only_effect_is_checked_by_table() {
+    let vs = table_verdicts(vec![
+        in_module("send", "outbox", &["db.write(outbox)"]),
+        in_module("place", "shop", &["db.write(orders)", "db.read(outbox)"]),
+    ]);
+    assert_eq!(get(&vs, "only_outbox").status, Status::Holds, "{:?}", get(&vs, "only_outbox").why);
+    let vs = table_verdicts(vec![
+        in_module("send", "outbox", &["db.write(outbox)"]),
+        in_module("place", "shop", &["db.write(outbox.sent)", "db.write(orders)"]),
+        in_module("other", "reader", &["db"]),
+    ]);
+    let v = get(&vs, "only_outbox");
+    assert_eq!(v.status, Status::Violated);
+    // The column write and the unreadable access; not the write to `orders`.
+    assert_eq!(v.sites.iter().map(|s| s.at.line).collect::<Vec<_>>(), vec![10, 10]);
+    assert!(v.sites.iter().any(|s| s.message.contains("writes column `outbox.sent`")), "{:?}", v.sites);
+    assert!(v.sites.iter().any(|s| s.message.contains("uses the database")), "{:?}", v.sites);
+    // A write to a column of another table, or to the same table's other column, isn't it.
+    let vs = table_verdicts(vec![
+        in_module("send", "outbox", &["db.write(outbox.sent)"]),
+        in_module("place", "shop", &["db.write(outbox.body)", "db.read(outbox.sent)"]),
+    ]);
+    assert_eq!(get(&vs, "only_outbox_col").status, Status::Holds);
 }

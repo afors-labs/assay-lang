@@ -43,6 +43,57 @@ pub struct Syntax {
     pub tests: Vec<(Pos, Pos)>,
     /// Where a binding is given up: `drop(x)`, `x.commit()`, `x.rollback()`.
     pub ends: Vec<(String, Pos)>,
+    /// Every call and macro, with the string literal it was given, for reading SQL.
+    pub sql: Vec<SqlCall>,
+}
+
+/// A call (`query("…")`, `conn.execute("…", p)`, `query!("…")`), as far as SQL goes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SqlCall {
+    /// Where the callee is named, as the index has it.
+    pub at: Pos,
+    /// The first argument that is a string literal.
+    pub literal: Option<String>,
+    /// A method call on something that was itself given a string literal
+    /// (`query("…").bind(x).execute(&pool)`: `bind` and `execute` are part of that statement).
+    pub chained: bool,
+}
+
+/// The text of a string literal argument: `"…"`, `&"…"`, `("…")`.
+fn str_lit(e: &syn::Expr) -> Option<String> {
+    match e {
+        syn::Expr::Lit(l) => match &l.lit {
+            syn::Lit::Str(s) => Some(s.value()),
+            _ => None,
+        },
+        syn::Expr::Reference(r) => str_lit(&r.expr),
+        syn::Expr::Paren(p) => str_lit(&p.expr),
+        syn::Expr::Group(g) => str_lit(&g.expr),
+        _ => None,
+    }
+}
+
+/// The first string literal among a macro's tokens (`query!("…", a)`; `format!` is no literal
+/// argument and never reaches here: only a macro that is itself the call).
+fn macro_lit(m: &syn::Macro) -> Option<String> {
+    match m.tokens.clone().into_iter().next()? {
+        TokenTree::Literal(l) => syn::parse_str::<syn::LitStr>(&l.to_string()).ok().map(|s| s.value()),
+        _ => None,
+    }
+}
+
+/// Whether what a method is called on was itself given a string literal.
+fn fed_literal(e: &syn::Expr) -> bool {
+    match e {
+        syn::Expr::MethodCall(m) => m.args.iter().any(|a| str_lit(a).is_some()) || fed_literal(&m.receiver),
+        syn::Expr::Call(c) => c.args.iter().any(|a| str_lit(a).is_some()),
+        syn::Expr::Macro(m) => macro_lit(&m.mac).is_some(),
+        syn::Expr::Await(a) => fed_literal(&a.base),
+        syn::Expr::Try(t) => fed_literal(&t.expr),
+        syn::Expr::Paren(p) => fed_literal(&p.expr),
+        syn::Expr::Reference(r) => fed_literal(&r.expr),
+        _ => false,
+    }
 }
 
 /// What a method belongs to. Each position is where a name is, which the index resolves to the
@@ -409,6 +460,11 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
                 closure,
             });
         }
+        self.out.sql.push(SqlCall {
+            at,
+            literal: m.args.iter().find_map(str_lit),
+            chained: fed_literal(&m.receiver),
+        });
         if matches!(method.as_str(), "commit" | "rollback") {
             if let Some(name) = single_ident(&m.receiver) {
                 self.out.ends.push((name, at));
@@ -422,6 +478,11 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
         if let syn::Expr::Path(p) = &*c.func {
             if let Some(last) = p.path.segments.last() {
                 let name = last.ident.to_string();
+                self.out.sql.push(SqlCall {
+                    at: self.pos(last.ident.span().start()),
+                    literal: c.args.iter().find_map(str_lit),
+                    chained: false,
+                });
                 if name == "drop" && c.args.len() == 1 {
                     if let Some(x) = single_ident(&c.args[0]) {
                         let at = self.pos(last.ident.span().start());
@@ -462,6 +523,13 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
     }
 
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        if let Some(last) = m.path.segments.last() {
+            self.out.sql.push(SqlCall {
+                at: self.pos(last.ident.span().start()),
+                literal: macro_lit(m),
+                chained: false,
+            });
+        }
         self.awaits_in(m.tokens.clone());
         visit::visit_macro(self, m);
     }

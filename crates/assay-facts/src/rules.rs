@@ -248,7 +248,10 @@ pub fn read(an: &Analysis, files: &[FileId], binding: Option<&Binding>) -> Spec 
                         } else {
                             e.list
                                 .iter()
-                                .map(|x| x.path.iter().map(|n| n.text.as_str()).collect::<Vec<_>>().join("."))
+                                .map(|x| {
+                                    let head = x.path.iter().map(|n| n.text.as_str()).collect::<Vec<_>>().join(".");
+                                    with_args(head, x.args.iter().map(words))
+                                })
                                 .collect()
                         }
                     };
@@ -334,8 +337,19 @@ fn words(e: &Expr) -> Option<String> {
     match &e.kind {
         ExprKind::Path(p) => Some(p.segs.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(".")),
         ExprKind::Field(base, n) => Some(format!("{}.{}", words(base)?, n.text)),
-        ExprKind::Call(f, _) => words(f),
+        ExprKind::Call(f, args) => Some(with_args(words(f)?, args.iter().map(|a| words(&a.value)))),
         _ => None,
+    }
+}
+
+/// `db.write(orders, stock)`: an effect's name with the tables or services it lists. An argument
+/// that isn't a plain name is left out.
+fn with_args(head: String, args: impl Iterator<Item = Option<String>>) -> String {
+    let args: Vec<String> = args.flatten().collect();
+    if args.is_empty() {
+        head
+    } else {
+        format!("{head}({})", args.join(", "))
     }
 }
 
