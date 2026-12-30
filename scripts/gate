@@ -116,11 +116,27 @@ if [ -z "$scanner" ]; then
 elif ! git rev-parse --verify -q origin/dev >/dev/null 2>&1; then
   echo "notice: no origin/dev to diff against; skipping"
 else
-  git diff --no-color --no-ext-diff -U0 origin/dev > "$tmp/diff" || fail
+  # The scan reads every changed file as text: --text overrides a branch-supplied .gitattributes
+  # (-diff, binary) and NUL bytes, which would otherwise print "Binary files differ" and hide content.
+  # A file over the cap is exit 2 (not scanned, so not judged), naming the file.
+  max_bytes=$((8 * 1024 * 1024)) # 8 MiB: far above any real source file here
+  git diff --name-only -z origin/dev > "$tmp/tracked" || fail
   # Untracked, unignored files are part of the diff too (a later `git add -A` would commit them).
+  # The list goes to a file first: a failing ls-files inside `< <(...)` would be ignored (fail open).
+  git ls-files -o --exclude-standard -z > "$tmp/untracked" || fail
+  for list in "$tmp/tracked" "$tmp/untracked"; do
+    while IFS= read -r -d '' f; do
+      { [ -e "$f" ] || [ -L "$f" ]; } || continue # deleted in the tree
+      size=$(stat -c %s -- "$f") || cannot "cannot stat $f"
+      [ "$size" -le "$max_bytes" ] || cannot "secret-scan: $f is $size bytes, over the $max_bytes-byte (8 MiB) scan cap: remove it or ignore it"
+    done < "$list"
+  done
+  git diff --no-color --no-ext-diff --no-textconv --text -U0 origin/dev > "$tmp/diff" || fail
+  # `--` ends the options and "./$f" anchors the name, so a file called `-` or `--output=x` is a path.
+  # </dev/null: git reads stdin for a path of exactly `-`, which would eat the list.
   while IFS= read -r -d '' f; do
-    git diff --no-color --no-ext-diff -U0 --no-index /dev/null "$f" >> "$tmp/diff" || [ $? = 1 ] || fail
-  done < <(git ls-files -o --exclude-standard -z)
+    git diff --no-color --no-ext-diff --no-textconv --text -U0 --no-index -- /dev/null "./$f" </dev/null >> "$tmp/diff" || [ $? = 1 ] || fail
+  done < "$tmp/untracked"
   "$scanner" scan-secrets < "$tmp/diff" || fail
 fi
 

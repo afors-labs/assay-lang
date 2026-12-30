@@ -44,11 +44,37 @@ if [ "${1:-}" = "--full" ]; then
   # A fake secret in an untracked, unignored file must be scanned: a scanner that is RED on it makes the gate RED.
   printf '#!/bin/sh\nif grep -q SELFTEST_PLANTED_SECRET; then exit 1; fi\nexit 0\n' > "$tmp/marker-scanner"; chmod +x "$tmp/marker-scanner"
   planted="$here/selftest-untracked-secret.txt"
-  trap 'rm -rf "$tmp" "$planted"' EXIT
+  # Everything planted in the real checkout, so the trap can remove it all.
+  plants=("$planted" "$here/-" "$here/selftest-a.txt" "$here/selftest-zz.txt" "$here/selftest-nul.txt" \
+    "$here/selftest-hidden.txt" "$here/.gitattributes" "$here/selftest-big.bin")
+  [ ! -e "$here/.gitattributes" ] || { echo "SELFTEST CANNOT RUN: $here/.gitattributes exists"; exit 2; }
+  trap 'rm -rf "$tmp" "${plants[@]}"' EXIT
   echo SELFTEST_PLANTED_SECRET > "$planted"
   expect "secret in an untracked file -> 1 naming secret-scan" 1 "GATE RED: secret-scan" -- \
     env "AFORS_SECRET_SCANNER=$tmp/marker-scanner" "$here/scripts/gate" "$here"
   rm -f "$planted"
+  # F1: an untracked file called `-` must not hide the files after it (git read the list from stdin).
+  printf 'x\n' > "$here/-"
+  printf 'nothing\n' > "$here/selftest-a.txt"
+  echo SELFTEST_PLANTED_SECRET > "$here/selftest-zz.txt"
+  expect "secret in an untracked file after one named '-' -> 1 naming secret-scan" 1 "GATE RED: secret-scan" -- \
+    env "AFORS_SECRET_SCANNER=$tmp/marker-scanner" "$here/scripts/gate" "$here"
+  rm -f "$here/-" "$here/selftest-a.txt" "$here/selftest-zz.txt"
+  # F2: a NUL byte, or a -diff / binary attribute from the branch, must not hide content.
+  printf 'SELFTEST_PLANTED_SECRET\0\n' > "$here/selftest-nul.txt"
+  expect "secret in a file with a NUL byte -> 1 naming secret-scan" 1 "GATE RED: secret-scan" -- \
+    env "AFORS_SECRET_SCANNER=$tmp/marker-scanner" "$here/scripts/gate" "$here"
+  rm -f "$here/selftest-nul.txt"
+  echo 'selftest-hidden.txt -diff' > "$here/.gitattributes"
+  echo SELFTEST_PLANTED_SECRET > "$here/selftest-hidden.txt"
+  expect "secret in a file marked -diff by .gitattributes -> 1 naming secret-scan" 1 "GATE RED: secret-scan" -- \
+    env "AFORS_SECRET_SCANNER=$tmp/marker-scanner" "$here/scripts/gate" "$here"
+  rm -f "$here/.gitattributes" "$here/selftest-hidden.txt"
+  # The size cap: a file over 8 MiB is exit 2, naming the file.
+  truncate -s 9M "$here/selftest-big.bin"
+  expect "untracked file over the 8 MiB cap -> 2 naming the file" 2 "selftest-big.bin" -- \
+    env "AFORS_SECRET_SCANNER=$tmp/marker-scanner" "$here/scripts/gate" "$here"
+  rm -f "$here/selftest-big.bin"
   expect "clean tree -> 0" 0 "GATE GREEN" -- "$here/scripts/gate" "$here"
 else
   echo "SELFTEST INCOMPLETE: pass --full for the clean-tree and later-step cases"
