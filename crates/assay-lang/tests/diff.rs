@@ -1114,10 +1114,13 @@ fn a_record_used_by_a_surface_route_marks_the_surface_unclassified() {
 /// L1: a surface that a check uses is one entry, not two.
 #[test]
 fn a_surface_a_check_uses_is_indexed_once() {
-    let s = |r: &str| format!("surface api @public(A) {{ fn a(x: u32) -> u32 {r} }}\n");
+    let s = |r: &str| {
+        format!("surface api @public(A) {{ fn a(x: u32) -> u32 {r} }}\nlaws for s: api, n: u32 {{\n    used: s.a(n) >= 0\n}}\n")
+    };
     let doc = classes_of("surface_once", &s(""), &s("\nfn b() -> u32"));
     let n = doc["changes"].as_array().unwrap().iter().filter(|c| c["entry"] == "demo::api").count();
     assert_eq!(n, 1, "{doc}");
+    assert_class(&doc, "demo::api", "additive");
 }
 
 /// The rows §16 names that had no test: promises, `@where`, a non-numeric bound, the machine's
