@@ -1310,12 +1310,12 @@ fn a_machine_follows_its_store_and_a_store_follows_its_table() {
         )
     };
     let run = |name: &str, bind: &str, file: &str, cols: (&str, &str), trans: (&str, &str)| {
-        let a = vec![
+        let a = [
             ("demo.assay", spec(bind, cols.0, trans.0)),
             ("code/db.sql", "1".to_string()),
             ("code/orders.rs", "1".to_string()),
         ];
-        let mut b = vec![
+        let mut b = [
             ("demo.assay", spec(bind, cols.1, trans.1)),
             ("code/db.sql", "1".to_string()),
             ("code/orders.rs", "1".to_string()),
