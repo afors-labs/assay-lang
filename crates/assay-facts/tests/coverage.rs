@@ -42,6 +42,7 @@ fn func(name: &str, module: &str, owner: Option<&str>, implements: Option<&str>,
         name: name.into(),
         module: module.into(),
         owner: owner.map(Into::into),
+        owner_id: None,
         implements: implements.map(Into::into),
         is_async: false,
         visibility: Visibility::Public,
@@ -99,6 +100,7 @@ fn facts() -> Facts {
         package: "shop".into(),
         items,
         functions: vec![cache_get, round, price, discount, vat, send, flush, purge, bill, key],
+        ..Facts::default()
     }
 }
 

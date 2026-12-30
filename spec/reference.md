@@ -782,7 +782,8 @@ and what isn't covered is listed `pub` first. It is worked out from the code's m
   narrower of the trait's and the type's, for a trait of the same crate. Methods that implement
   another crate's trait (`Display::fmt`, `From::from`, `Default::default`, `Drop::drop`) are
   private: they are covered when their type is. Types and traits are matched by their full path,
-  not by name.
+  not by name, for visibility and for the type a method belongs to; an interface is matched to
+  its trait by name.
 - A `pub(super)` or `pub(in …)` item counts as `pub(crate)`.
 - A crate with no library, and anything in `main.rs` or `src/bin/`, has no public items: what is
   `pub` there counts as `pub(crate)`.
@@ -791,7 +792,8 @@ and what isn't covered is listed `pub` first. It is worked out from the code's m
 the command line wins, and of several projects the strictest applies) exits 1 when less than
 PERCENT of the `pub` types, traits and functions are covered or reached, and lists the `pub` ones
 that are not. "`pub`" means effective visibility, above. Private and `pub(crate)` code never
-counts toward the percentage, covered or not; code with no `pub` items is 100%. Without a minimum, coverage is a report only.
+counts toward the percentage, covered or not; code with no `pub` items is 100%. Without a
+minimum, coverage is a report only.
 
 **Drafting** goes from code to a first spec (`assay draft --from-code DIR [--package NAME] [--out
 FILE.assay] [--force]`). It writes what the code publicly declares, in this syntax, with a `bind`
@@ -844,7 +846,7 @@ can't be turned off.
 | `N007` | an attribute after something it doesn't describe (`@calls` after a view's name, `@entry` after a `fn`) |
 | `N008` | a link that doesn't supply a param of the view it opens |
 | `N009` | a form (an action) that doesn't fill an input its operation requires |
-| `N010` | An attribute's argument isn't one of its `values` (§14); `@unimplemented` also takes exactly one level: `info`, `warning` or `error` |
+| `N010` | an attribute's argument isn't one of its `values` (§14); `@unimplemented` also takes exactly one level: `info`, `warning` or `error` |
 | `T001` / `T002` | type mismatch / record construction missing a field |
 | `U001` / `U002` / `U003` | incompatible units / non-dimensionless argument / wrong result unit |
 | `L001` | `f64` comparison without a tolerance |

@@ -256,7 +256,7 @@ fn the_minimum_moves_only_for_really_public_items() {
 }
 
 #[test]
-fn a_re_export_in_a_private_module_does_not_widen() {
+fn a_glob_carries_the_modules_own_re_exports() {
     let lib = "mod inner {\n    pub fn f() {}\n    pub fn g() {}\n}\nmod outer {\n    pub use crate::inner::f;\n}\npub use outer::*;\n";
     let dir = plant_crate("glob", "", &[("src/lib.rs", lib)]);
     let v = visibilities(&dir);
@@ -296,4 +296,151 @@ fn json_carries_the_gate_result() {
     let o = assay(&dir, &["coverage", "demo.assay", "--format", "json"]);
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert!(v["min"].is_null() && v["public"]["total"] == 3, "{v}");
+}
+
+/// Every part's name and visibility (several parts may share a name).
+fn parts(dir: &Path) -> Vec<(String, String)> {
+    let o = assay(dir, &["coverage", "demo.assay", "--format", "json"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    v["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["name"].as_str().unwrap().to_string(), p["visibility"].as_str().unwrap().to_string()))
+        .collect()
+}
+
+/// A crate of several files, as most are: `mod x;`, a file that starts with `//!` docs, a
+/// `#[path]` module, a renamed re-export, a module re-export, a `pub use` in a `pub` module,
+/// a `cfg`'d module and a method of a type that is only public through a `pub use`.
+#[test]
+fn out_of_line_modules_are_read_like_inline_ones() {
+    let lib = "\
+mod internal;
+pub mod api;
+#[path = \"sys/unix.rs\"]
+mod sys;
+mod hidden;
+pub use hidden::Original as Renamed;
+mod outer {
+    pub mod inner {
+        pub fn deep() {}
+    }
+}
+pub use outer::inner as reexported;
+#[cfg(feature = \"nope\")]
+mod gated {
+    pub fn off() {}
+}
+";
+    let files = [
+        ("src/lib.rs", lib),
+        (
+            "src/internal.rs",
+            "//! Internal.\n#![allow(dead_code)]\npub fn helper() {}\npub struct Thing;\npub use crate::sys::raw;\n",
+        ),
+        ("src/api.rs", "pub use crate::internal::Thing;\n"),
+        ("src/sys/unix.rs", "pub fn raw() {}\n"),
+        ("src/hidden.rs", "pub struct Original;\nimpl Original {\n    pub fn go(&self) {}\n}\n"),
+    ];
+    let dir = plant_crate("multifile", "", &files);
+    let o = assay(&dir, &["coverage", "demo.assay"]);
+    assert!(!text(&o).contains("note:"), "a lookup missed: {}", text(&o));
+    let v = visibilities(&dir);
+    let at = |n: &str| v.get(n).unwrap_or_else(|| panic!("no `{n}` in {v:?}")).as_str();
+    assert_eq!(at("helper"), "crate");
+    assert_eq!(at("raw"), "crate");
+    assert_eq!(at("Thing"), "public");
+    assert_eq!(at("Original"), "public");
+    assert_eq!(at("Original::go"), "public");
+    assert_eq!(at("deep"), "public");
+    // An inactive `cfg` has no code to count.
+    assert!(!v.contains_key("off"), "{v:?}");
+}
+
+/// A binary's own modules (`mod cli;` in `main.rs`) aren't API, and its types don't cap the
+/// library's of the same name.
+#[test]
+fn a_library_and_binary_keep_the_binarys_modules_out_of_the_api() {
+    let dir = plant_crate(
+        "libbin",
+        "",
+        &[
+            ("src/lib.rs", "pub fn api() {}\npub struct Config;\n"),
+            ("src/main.rs", "mod cli;\npub struct Config;\nfn main() {\n    cli::run();\n}\n"),
+            ("src/cli.rs", "pub fn run() {}\npub struct Args;\n"),
+        ],
+    );
+    let v = parts(&dir);
+    let vis = |n: &str| -> Vec<&str> { v.iter().filter(|(k, _)| k == n).map(|(_, v)| v.as_str()).collect() };
+    assert_eq!(vis("api"), ["public"]);
+    assert_eq!(vis("run"), ["crate"]);
+    assert_eq!(vis("Args"), ["crate"]);
+    // The library's `Config` is public; the binary's is not.
+    let mut c = vis("Config");
+    c.sort_unstable();
+    assert_eq!(c, ["crate", "public"], "{v:?}");
+}
+
+/// A re-export of another crate's module isn't a local module of the same name.
+#[test]
+fn a_re_export_of_another_crates_module_does_not_widen_a_local_one() {
+    let lib = "mod error {\n    pub fn f() {}\n}\npub use std::fmt::*;\npub use std::io as error2;\n";
+    let dir = plant_crate("foreign", "", &[("src/lib.rs", lib)]);
+    assert_eq!(visibilities(&dir)["f"], "crate");
+    let lib = "mod error {\n    pub fn f() {}\n}\npub use std::error::*;\n";
+    std::fs::write(dir.join("code/src/lib.rs"), lib).unwrap();
+    assert_eq!(visibilities(&dir)["f"], "crate");
+}
+
+/// A glob carries the module's `pub mod`s and its own globs and module re-exports.
+#[test]
+fn a_glob_follows_the_modules_children_and_its_own_globs() {
+    let lib = "\
+mod m {
+    pub mod sub {
+        pub fn in_sub() {}
+    }
+    pub use self::n::*;
+    pub use self::p as q;
+    pub mod p {
+        pub fn in_p() {}
+    }
+    mod n {
+        pub fn in_n() {}
+    }
+}
+pub use m::*;
+";
+    let dir = plant_crate("globs", "", &[("src/lib.rs", lib)]);
+    let v = visibilities(&dir);
+    assert_eq!(v["in_sub"], "public");
+    assert_eq!(v["in_p"], "public");
+    assert_eq!(v["in_n"], "public");
+}
+
+/// A method belongs to the type its `impl` names, by symbol, not by a bare name.
+#[test]
+fn a_method_follows_its_type_by_symbol_not_by_name() {
+    let lib = "\
+pub mod v1 {
+    pub struct Client;
+}
+pub mod v2 {
+    pub struct Client;
+}
+impl v2::Client {
+    pub fn send(&self) {}
+}
+";
+    let dir = plant_crate("owners", "", &[("src/lib.rs", lib)]);
+    let spec =
+        "package demo\n\ncomponent Client {}\n\nbind demo = rust(\"code\") {\n    Client = module(\"demo::v1\")\n}\n";
+    std::fs::write(dir.join("demo.assay"), spec).unwrap();
+    let o = assay(&dir, &["coverage", "demo.assay", "--format", "json"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let send = v["parts"].as_array().unwrap().iter().find(|p| p["name"] == "v2::Client::send").unwrap();
+    assert_eq!(send["status"], "not_covered", "{send}");
 }
