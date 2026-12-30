@@ -171,3 +171,21 @@ fn bound_paths_are_probed_on_their_own_lines() {
     assert_eq!(f[0].item, "t::Box");
     assert!(f[0].message.contains("binding's path doesn't resolve"), "{}", f[0].message);
 }
+
+/// `linearizable: M` asks more of the components providing the interface: `Send + Sync` and
+/// synchronous operations for each, `Default` for the model (which runs on one thread, so
+/// needs no `Send` or `Sync`).
+#[test]
+fn a_linearizable_interface_gets_thread_probes() {
+    let s = shim(&example("examples/concurrency/inventory.assay"), &Options::new("t"));
+    let of = |kind: ProbeKind, item: &str| s.probes.iter().filter(|p| p.kind == kind && p.item.ends_with(item)).count();
+    assert_eq!(of(ProbeKind::Threads, "::ShardedInventory"), 1);
+    assert_eq!(of(ProbeKind::Threads, "::SimpleInventory"), 0, "the model isn't shared");
+    assert_eq!(of(ProbeKind::Model, "::SimpleInventory"), 1);
+    assert_eq!(of(ProbeKind::Model, "::ShardedInventory"), 0);
+    // One per operation of `Inventory`, on each component providing it.
+    assert_eq!(of(ProbeKind::Blocking, "::ShardedInventory"), 3);
+    assert_eq!(of(ProbeKind::Blocking, "::SimpleInventory"), 3);
+    // Not for an interface without `linearizable`.
+    assert_eq!(of(ProbeKind::Threads, "::QueueEvents"), 0);
+}
