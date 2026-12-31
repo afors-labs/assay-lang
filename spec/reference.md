@@ -182,10 +182,47 @@ effects: they are unchecked until declared. Declare them only when the list is c
 since a partial list forbids the rest:
 - `net`, `net(X)`;
 - `fs.read`, `fs.write`;
-- `db.read`, `db.write(T, …)`, including columns (`db.write(outbox.sent)`);
+- `db.read(T, …)`, `db.write(T, …)`, including columns (`db.write(outbox.sent)`); `db.read` and
+  `db.write` without a table; `db` for any access; `db.connect` (opening, committing or closing a
+  connection or transaction: it touches no table, and any `db…` entry allows it);
 - `http.serve`;
 - `clock`, `random`, `env`, `process`, `storage.local`;
 - `blocks`, `await`.
+
+`db.write(orders)` allows writes to `orders` and to any of its columns; `db.write(outbox.sent)`
+allows only that column. `db.read` and `db.write` without a table allow reads and writes of any
+table the code names, and `db` any access.
+
+With a binding, a call whose SQL names the tables is held to the list by table; one whose tables
+the binding can't tell (SQL built at runtime, a query builder, SQL outside the accepted subset)
+could touch any table, read and write. It is allowed only by a bare `db`, or by a list holding
+both a bare `db.read` and a bare `db.write`: `effects db.read` alone doesn't allow it, since the
+code might write. It breaks every other `effects` list, and `only_effect(C, db.write(t))` counts
+it as a write to `t` outside `C` (the Rust binding: `spec/bindings/rust.md`).
+
+**The accepted subset (an allow-list).** A binding reads a table from SQL only when it fully
+understands it, and only when the SQL is one string literal passed directly as the query argument
+of a known driver call. The subset is one statement (a single closing `;` is allowed) of the form
+`SELECT … FROM … [JOIN …]` (with subqueries in `FROM` and in expressions), `INSERT INTO t …`,
+`UPDATE t SET col = <simple expression>, … [FROM …]` and `DELETE FROM t [WHERE …]`, with unquoted or
+double-quoted names, single-quoted strings (`''` escapes), `--` and `/* */` comments, and the
+parameters `?`, `$n` and `:name`. Everything else is unreadable and counts as **any table**: other
+statements, `WITH`, `MERGE`, `UNION`, `USING`, `RETURNING`, `ON CONFLICT`, `[…]`, backticks, `$tag$`
+strings, backslashes, `E'…'`-style prefixes, numbers glued to a word, `/*! */` and `/*M! */` comments, `x IN name`, non-ASCII outside strings and comments, a subquery in
+`SET`, more than one statement. So a project with complex SQL gets a false alarm, never a silent
+pass; the subset grows only with tests.
+
+**Names.** Unquoted table and column names in the spec are folded to lower case, as a database
+folds the code's (`db.write(Orders)` is `db.write(orders)`); a name the code quotes with capitals
+(`"Orders"`) is exact, so a list can't name it and `effects` fails closed on it. **Schemas: not yet
+supported.** A name in the spec is `table` or `table.column`; one with three parts
+(`db.write(public.orders.status)`) is refused (the entry is unchecked, with that reason). Two
+parts are always table and column: `db.write(audit.orders)` means column `orders` of table `audit`,
+never schema `audit`. A
+schema-qualified name in the code (`audit.orders`) isn't matched to a bare `orders`: it counts as
+any table. An argument that isn't a name (`db.write("orders")`, `db.write(1)`) makes the entry
+unchecked; it is never dropped to a wider effect. SQL functions, procedures and triggers are out
+of scope: what their bodies do isn't seen.
 
 Seeded pseudo-randomness is pure. **Data ownership follows from effects:** a table may only be
 written by components whose effects include `db.write` for it.

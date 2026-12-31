@@ -43,6 +43,62 @@ pub struct Syntax {
     pub tests: Vec<(Pos, Pos)>,
     /// Where a binding is given up: `drop(x)`, `x.commit()`, `x.rollback()`.
     pub ends: Vec<(String, Pos)>,
+    /// Every call and macro, with the string literal it was given, for reading SQL.
+    pub sql: Vec<SqlCall>,
+    /// Where each [`SqlCall`] is, by its `at`.
+    pub sql_at: std::collections::HashMap<Pos, usize>,
+}
+
+/// A call (`query("…")`, `conn.execute("…", p)`, `query!("…")`), as far as SQL goes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SqlCall {
+    /// Where the callee is named, as the index has it.
+    pub at: Pos,
+    /// The argument that holds the SQL (the first; the second of `Statement::from_string`), when
+    /// it is a string literal.
+    pub literal: Option<String>,
+    /// For a method call: where each call of its receiver chain is named, the first call first
+    /// (`query("…").bind(x).execute(&pool)`: `query` then `bind` for `execute`). Empty when the
+    /// receiver isn't a call.
+    pub chain: Vec<Pos>,
+}
+
+/// Which argument of a call holds its SQL.
+fn sql_arg(name: &str) -> usize {
+    match name {
+        "from_string" | "from_sql_and_values" => 1,
+        _ => 0,
+    }
+}
+
+/// The text of a string literal argument: `"…"`, `&"…"`, `("…")`.
+fn str_lit(e: &syn::Expr) -> Option<String> {
+    match e {
+        syn::Expr::Lit(l) => match &l.lit {
+            syn::Lit::Str(s) => Some(s.value()),
+            _ => None,
+        },
+        syn::Expr::Reference(r) => str_lit(&r.expr),
+        syn::Expr::Paren(p) => str_lit(&p.expr),
+        syn::Expr::Group(g) => str_lit(&g.expr),
+        _ => None,
+    }
+}
+
+/// The query of a `query!`-family macro: its first token must be one string literal, and the
+/// only thing after it a `,` or nothing. A `+` (sqlx joins literals that way), a `concat!`, a
+/// path or anything else is not read.
+fn macro_lit(m: &syn::Macro) -> Option<String> {
+    let mut tokens = m.tokens.clone().into_iter();
+    let sql = match tokens.next()? {
+        TokenTree::Literal(l) => syn::parse_str::<syn::LitStr>(&l.to_string()).ok()?.value(),
+        _ => return None,
+    };
+    match tokens.next() {
+        None => Some(sql),
+        Some(TokenTree::Punct(p)) if p.as_char() == ',' => Some(sql),
+        _ => None,
+    }
 }
 
 /// What a method belongs to. Each position is where a name is, which the index resolves to the
@@ -128,6 +184,7 @@ pub fn read(text: &str) -> Result<Syntax, String> {
         inline: Vec::new(),
     };
     v.visit_file(&file);
+    v.out.sql_at = v.out.sql.iter().enumerate().map(|(i, c)| (c.at, i)).collect();
     Ok(v.out)
 }
 
@@ -144,6 +201,33 @@ struct Visitor<'a> {
 }
 
 impl Visitor<'_> {
+    /// Where each call of a receiver chain is named, the first first: `query` and `bind` of
+    /// `query("…").bind(x).await?` (empty when the chain starts at something that isn't a call).
+    fn chain_of(&self, e: &syn::Expr) -> Vec<Pos> {
+        match e {
+            syn::Expr::MethodCall(m) => {
+                let mut c = self.chain_of(&m.receiver);
+                c.push(self.pos(m.method.span().start()));
+                c
+            }
+            syn::Expr::Call(c) => match &*c.func {
+                syn::Expr::Path(p) => {
+                    p.path.segments.last().map(|l| vec![self.pos(l.ident.span().start())]).unwrap_or_default()
+                }
+                _ => Vec::new(),
+            },
+            syn::Expr::Macro(m) => {
+                m.mac.path.segments.last().map(|l| vec![self.pos(l.ident.span().start())]).unwrap_or_default()
+            }
+            syn::Expr::Await(a) => self.chain_of(&a.base),
+            syn::Expr::Try(t) => self.chain_of(&t.expr),
+            syn::Expr::Paren(p) => self.chain_of(&p.expr),
+            syn::Expr::Reference(r) => self.chain_of(&r.expr),
+            syn::Expr::Group(g) => self.chain_of(&g.expr),
+            _ => Vec::new(),
+        }
+    }
+
     fn pos(&self, lc: proc_macro2::LineColumn) -> Pos {
         let line = lc.line.saturating_sub(1);
         let text = self.lines.get(line).copied().unwrap_or("");
@@ -409,6 +493,11 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
                 closure,
             });
         }
+        self.out.sql.push(SqlCall {
+            at,
+            literal: m.args.iter().nth(sql_arg(&method)).and_then(str_lit),
+            chain: self.chain_of(&m.receiver),
+        });
         if matches!(method.as_str(), "commit" | "rollback") {
             if let Some(name) = single_ident(&m.receiver) {
                 self.out.ends.push((name, at));
@@ -422,6 +511,11 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
         if let syn::Expr::Path(p) = &*c.func {
             if let Some(last) = p.path.segments.last() {
                 let name = last.ident.to_string();
+                self.out.sql.push(SqlCall {
+                    at: self.pos(last.ident.span().start()),
+                    literal: c.args.iter().nth(sql_arg(&name)).and_then(str_lit),
+                    chain: Vec::new(),
+                });
                 if name == "drop" && c.args.len() == 1 {
                     if let Some(x) = single_ident(&c.args[0]) {
                         let at = self.pos(last.ident.span().start());
@@ -462,6 +556,13 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
     }
 
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        if let Some(last) = m.path.segments.last() {
+            self.out.sql.push(SqlCall {
+                at: self.pos(last.ident.span().start()),
+                literal: macro_lit(m),
+                chain: Vec::new(),
+            });
+        }
         self.awaits_in(m.tokens.clone());
         visit::visit_macro(self, m);
     }
@@ -574,5 +675,30 @@ use private::n;
         assert_eq!((e[1].vis, e[1].names.clone()), (Visibility::Public, vec![(at(20, "x"), false)]));
         assert_eq!((e[2].vis, e[2].names.clone()), (Visibility::Public, vec![(at(21, "hidden"), true)]));
         assert_eq!((e[3].vis, e[3].names.len()), (Visibility::Crate, 2));
+    }
+}
+
+#[cfg(test)]
+mod macro_lit_tests {
+    use super::macro_lit;
+
+    fn lit(src: &str) -> Option<String> {
+        let m: syn::Macro = syn::parse_str(src).unwrap();
+        macro_lit(&m)
+    }
+
+    /// N2: only a macro whose query is one literal is read.
+    #[test]
+    fn n2_only_one_literal_is_a_query() {
+        assert_eq!(lit("sqlx::query!(\"DELETE FROM t\")").as_deref(), Some("DELETE FROM t"));
+        assert_eq!(
+            lit("sqlx::query!(\"DELETE FROM t WHERE a = $1\", a)").as_deref(),
+            Some("DELETE FROM t WHERE a = $1")
+        );
+        assert_eq!(lit("sqlx::query!(\"UPDATE t SET a = 1\" + \", b = 2\", x)"), None);
+        assert_eq!(lit("sqlx::query!(concat!(\"a\", \"b\"))"), None);
+        assert_eq!(lit("sqlx::query!(QUERY)"), None);
+        assert_eq!(lit("sqlx::query!(1)"), None);
+        assert_eq!(lit("sqlx::query!()"), None);
     }
 }

@@ -20,6 +20,7 @@
 
 pub mod effects;
 pub mod scip;
+pub mod sql;
 pub mod syntax;
 mod tree;
 
@@ -152,6 +153,19 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
             });
         }
     }
+    // The function each call position names, for reading a call chain's first call.
+    let callees: std::collections::HashMap<Pos, Callee> = d
+        .occurrences
+        .iter()
+        .filter(|o| !o.definition)
+        .filter_map(|o| {
+            let sym = scip::parse_symbol(&o.symbol)?;
+            sym.is_function().then(|| {
+                let owner = sym.owner().0.unwrap_or_default();
+                (o.start, Callee { path: sym.path(), name: sym.name().to_string(), owner })
+            })
+        })
+        .collect();
     // What each function refers to, and the effects it has itself.
     let mut seen = std::collections::HashSet::new();
     for o in d.occurrences.iter().filter(|o| !o.definition) {
@@ -168,8 +182,18 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
             }
         } else if sym.is_function() {
             for e in effects::of(&sym.path()) {
-                f.uses.push(Use { effect: e.to_string(), via: sym.shown(), at: loc(o.start) });
-                uses.push(o.start);
+                let found = if *e == "db" {
+                    database(syn, &callees, &sym.path(), sym.name(), &sym.owner().0.unwrap_or_default(), o.start)
+                } else {
+                    vec![e.to_string()]
+                };
+                if found.len() == 1 && found[0] == "db" {
+                    facts.notes.push(coarse_note(syn, &loc(o.start), &sym.shown(), o.start));
+                }
+                for effect in found {
+                    f.uses.push(Use { effect, via: sym.shown(), at: loc(o.start) });
+                    uses.push(o.start);
+                }
             }
         }
     }
@@ -248,6 +272,250 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
         }
     }
     facts.functions.extend(fns.into_iter().map(|r| r.f));
+}
+
+/// What a call into a database client does, from the SQL it was given:
+/// `db.read(t)` / `db.write(t)` for each table a literal names, nothing for the rest of a
+/// statement that did (`.bind(x)`, `.execute(&pool)`), `db.connect` for a call that only opens,
+/// commits or closes, and `db`, any table, for the rest.
+///
+/// **Fail closed.** A fact is read only when the SQL is one string literal passed directly as the
+/// query argument of a known statement call of a SQL client, and the scanner understands it. A
+/// call chained on that statement is silent only when every call of the chain, from the first,
+/// belongs to a SQL client and the first is such a statement call. Anything else (a literal that
+/// isn't the query argument, `concat!`, `format!`, a const, a chain that starts at an application
+/// method, an `open("…")` whose literal is a path) is coarse `db`.
+fn database(
+    syn: &syntax::Syntax,
+    callees: &std::collections::HashMap<Pos, Callee>,
+    path: &str,
+    name: &str,
+    owner: &str,
+    at: Pos,
+) -> Vec<String> {
+    if let Some(call) = syn.sql_at.get(&at).map(|&i| &syn.sql[i]) {
+        match statement_literal(path, name, call) {
+            Some(lit) => {
+                if let Some(access) = sql::scan(lit) {
+                    return access.iter().map(sql::Access::effect).collect();
+                }
+            }
+            // Not a statement's own literal: a call on a statement a literal gave.
+            None if in_sql_client(path)
+                && !CONNECTION.contains(&name)
+                && chained_on_statement(syn, callees, call, name, owner) =>
+            {
+                return Vec::new();
+            }
+            None => {}
+        }
+    }
+    if CONNECTION.contains(&name) {
+        return vec!["db.connect".into()];
+    }
+    vec!["db".into()]
+}
+
+/// The literal of a call that is a statement call of a SQL client, when it is its query argument.
+fn statement_literal<'a>(path: &str, name: &str, call: &'a syntax::SqlCall) -> Option<&'a str> {
+    if speaks_sql(path, name) && is_statement(name) {
+        call.literal.as_deref()
+    } else {
+        None
+    }
+}
+
+/// A call the index resolved: the function's path, its name, and the type it is a method of
+/// (empty for a free function).
+struct Callee {
+    path: String,
+    name: String,
+    owner: String,
+}
+
+/// The statement types of the SQL clients: a call chained on a statement is silent only as a
+/// method of one of these (`Connection`, `Pool`, `Client`, `Transaction` and `Executor` run any
+/// SQL they are given, so a call on them is never silent).
+const STATEMENT_TYPES: &[&str] = &[
+    "Query",
+    "QueryAs",
+    "QueryScalar",
+    "Map",
+    "RawSql",
+    "Statement",
+    "CachedStatement",
+    "SqlQuery",
+    "UncheckedBind",
+    "RunQueryDsl",
+];
+
+/// Row types: reading a column of a row the statement returned is silent.
+const ROW_TYPES: &[&str] = &["Row", "PgRow", "SqliteRow", "MySqlRow", "Rows"];
+
+/// Methods on a statement that take values and add no SQL (an allow-list: anything else in a
+/// chain, `sql`, `push`, `push_str`, `into_boxed`, `bind_raw`, an unknown method, is coarse).
+const BINDERS: &[&str] = &["bind", "persistent", "map", "try_map"];
+
+/// Methods on a statement that run it.
+const EXECUTORS: &[&str] = &[
+    "execute",
+    "fetch",
+    "fetch_all",
+    "fetch_one",
+    "fetch_optional",
+    "fetch_many",
+    "load",
+    "get_result",
+    "get_results",
+    "first",
+    "query",
+    "query_map",
+    "query_and_then",
+    "query_row",
+    "insert",
+    "exists",
+];
+
+/// Reading the rows an executor returned.
+const ROW_READERS: &[&str] = &["get", "try_get", "get_unchecked", "try_get_unchecked"];
+
+/// A call chained on a statement, silent only when the chain reads:
+/// 1. the first call is a statement call of a SQL client with a literal the scanner reads, and it
+///    only builds a statement (a free function such as `query`, or `prepare`), it doesn't run one;
+/// 2. then calls that only bind values, each a method of a statement type and on the allow-list
+///    `BINDERS`;
+/// 3. then, at most one executor, a method of a statement type in `EXECUTORS`;
+/// 4. then reads of a row.
+///
+/// The call being decided (`name`, `owner`) is the last of the sequence. A call that adds SQL, a
+/// call on a connection or on whatever an earlier executor returned, or an unknown method, ends
+/// the silence: the call is coarse `db`.
+fn chained_on_statement(
+    syn: &syntax::Syntax,
+    callees: &std::collections::HashMap<Pos, Callee>,
+    call: &syntax::SqlCall,
+    name: &str,
+    owner: &str,
+) -> bool {
+    let Some(first) = call.chain.first() else { return false };
+    let lit = syn.sql_at.get(first).and_then(|&i| syn.sql[i].literal.as_deref());
+    let Some(head) = callees.get(first) else { return false };
+    let builds = head.owner.is_empty() || head.name == "prepare" || head.name == "prepare_cached";
+    if !(speaks_sql(&head.path, &head.name) && is_statement(&head.name) && builds && lit.and_then(sql::scan).is_some())
+    {
+        return false;
+    }
+    // Stage 0: binders; 1: after an executor, rows.
+    let mut ran = false;
+    let rest =
+        call.chain[1..].iter().map(|p| callees.get(p).map(|c| (c.path.as_str(), c.name.as_str(), c.owner.as_str())));
+    for step in rest.chain(std::iter::once(Some(("", name, owner)))) {
+        let Some((cp, n, o)) = step else { return false };
+        // The call being decided has been checked to be in a client by the caller.
+        if !cp.is_empty() && !in_sql_client(cp) {
+            return false;
+        }
+        let statement = STATEMENT_TYPES.contains(&o);
+        if !ran && statement && BINDERS.contains(&n) {
+            continue;
+        }
+        if !ran && statement && EXECUTORS.contains(&n) {
+            ran = true;
+        } else if ran && ROW_TYPES.contains(&o) && ROW_READERS.contains(&n) {
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// The calls whose query argument is SQL: `query`, `execute`, `prepare`… (never `open`, `connect`
+/// or a method that takes a path, a URL or a name; `query_file!` takes a path).
+fn is_statement(name: &str) -> bool {
+    const STATEMENTS: &[&str] = &[
+        "query",
+        "query_as",
+        "query_scalar",
+        "query_with",
+        "query_as_with",
+        "query_scalar_with",
+        "query_unchecked",
+        "query_row",
+        "query_map",
+        "query_and_then",
+        "query_one",
+        "query_opt",
+        "query_raw",
+        "execute",
+        "execute_batch",
+        "execute_raw",
+        "batch_execute",
+        "simple_query",
+        "prepare",
+        "prepare_cached",
+        "prepare_typed",
+        "raw_sql",
+        "sql_query",
+        "from_string",
+        "from_sql_and_values",
+    ];
+    STATEMENTS.contains(&name)
+}
+
+/// Whether the symbol is in a SQL client crate.
+fn in_sql_client(path: &str) -> bool {
+    const SQL: &[&str] = &[
+        "sqlx::",
+        "sqlx_core::",
+        "sqlx_postgres::",
+        "sqlx_sqlite::",
+        "sqlx_mysql::",
+        "postgres::",
+        "tokio_postgres::",
+        "deadpool_postgres::",
+        "rusqlite::",
+    ];
+    SQL.iter().any(|p| path.starts_with(p)) || path.starts_with("diesel::") || path.starts_with("sea_orm::")
+}
+
+/// Whether the call is into a client whose string arguments are SQL.
+fn speaks_sql(path: &str, name: &str) -> bool {
+    in_sql_client(path)
+        && (!path.starts_with("diesel::") || name == "sql_query")
+        && (!path.starts_with("sea_orm::") || matches!(name, "from_string" | "from_sql_and_values"))
+}
+
+/// Calls into a client that touch no table: opening and closing connections and transactions.
+const CONNECTION: &[&str] = &[
+    "begin",
+    "commit",
+    "rollback",
+    "connect",
+    "connect_with",
+    "connect_lazy",
+    "connect_lazy_with",
+    "acquire",
+    "close",
+    "ping",
+    "transaction",
+    "build_transaction",
+    "begin_transaction",
+    "start_transaction",
+    "begin_with",
+    "transaction_async",
+    "open",
+    "open_in_memory",
+    "establish",
+    "new",
+];
+
+/// Why a database call is coarse, for the facts' notes.
+fn coarse_note(syn: &syntax::Syntax, at: &Loc, via: &str, pos: Pos) -> String {
+    let why = match syn.sql_at.get(&pos).map(|&i| &syn.sql[i]) {
+        Some(c) if c.literal.is_some() => "its SQL isn't a statement on named tables the scanner reads",
+        _ => "it has no SQL string literal (built at runtime, or a query builder)",
+    };
+    format!("{at}: `{via}` may touch any table: {why}")
 }
 
 /// Whether the `let` binding at `at` holds the guard or transaction (its type says so), so the
