@@ -670,7 +670,11 @@ name = "fs.write"
 summary = "Writes files."
 [[effect]]
 name = "db.read"
-summary = "Reads from a store. Use the store's own name: a store `db` gives `db.read`."
+signature = "db.read(T, …)  db.read(T.column)"
+summary = "Reads these tables of a store; with no table, reads any table the code names. A bare `db.read` does not allow SQL whose tables are unknown (it might write): only a bare `db`, or a bare `db.read` with a bare `db.write`, does."
+[[effect]]
+name = "db.connect"
+summary = "Opens, commits or closes a connection or transaction, touching no table. Any `db` effect allows it."
 [[effect]]
 name = "db.write"
 signature = "db.write(T, …)  db.write(T.column)"

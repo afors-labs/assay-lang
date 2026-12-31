@@ -107,11 +107,62 @@ function's name, since its own modules move between releases:
 | `blocks` | `std::thread::sleep`, `join`, `recv` and `wait` in `std::sync`, `std::fs`, `std::net`, `block_on`, `reqwest::blocking`, `ureq`, the synchronous database clients |
 | `net` | `std::net`, `tokio::net`, `reqwest`, `hyper`, `tonic`, `tungstenite`, `lettre`, … |
 | `fs.read`, `fs.write` | `std::fs`, `tokio::fs` (writes: `write`, `create`, `remove_*`, `rename`, `copy`, …) |
-| `db` | `sqlx`, `diesel`, `postgres`, `tokio-postgres`, `rusqlite`, `sea-orm`, `mongodb`, `redis`, `sled`: any access, for any `db.…` the spec lists (which table isn't known yet) |
+| `db.read(t)`, `db.write(t)`, `db.write(t.col)`, `db.connect`, `db` | `sqlx`, `diesel`, `postgres`, `tokio-postgres`, `rusqlite`, `sea-orm`, `mongodb`, `redis`, `sled`: see **Database tables** below |
 | `http.serve` | `axum::serve`, `actix_web`'s and `warp`'s servers, `hyper::server`, `rocket` |
 | `clock` | `now` and `elapsed` in `std::time`, `tokio::time`, `chrono`'s `now` |
 | `random` | entropy only: `thread_rng`, `OsRng`, `from_entropy`, `getrandom`, `Uuid::new_v4` (a seeded generator is pure) |
 | `env`, `process` | `std::env`, `dotenvy`; `std::process` and `tokio::process` |
+
+**Database tables.** A call into one of those clients is read for the SQL it is given, so the
+effect names the tables (reference §5.1):
+
+- **Reads a fact only from a call it fully understands.** The SQL must be **one string literal**
+  (`"…"`, `r#"…"#`, `&"…"`) passed **directly as the query argument** of a statement call of a SQL client
+  (`sqlx`, `postgres`, `tokio-postgres`, `deadpool-postgres`, `rusqlite`, `diesel::sql_query`,
+  `sea-orm`'s `Statement::from_string` / `from_sql_and_values`): `query`, `query_as`, `query_scalar`, `execute`,
+  `execute_batch`, `prepare`, `query_row`, … (the list is in `facts/mod.rs`, `is_statement`). Concatenation,
+  `concat!`, `format!`, a constant from elsewhere, a literal that isn't the query argument (the first
+  argument; the second of `Statement::from_string`), or a literal given to `open`, `connect` or a
+  `query_file!` macro (a path or a URL) is **`db`**. The strings of `mongodb`, `redis` and `sled` are never
+  scanned. The macros `query!` and friends give no fact at all today (the index has no function for a macro):
+  tracked separately.
+- **The scanner reads an accepted subset of SQL** (reference §5.1): one statement, plain
+  `SELECT … FROM … [JOIN …]`, `INSERT INTO t`, `UPDATE t SET col = <simple expression>, …`,
+  `DELETE FROM t`. `INSERT INTO t` and `UPDATE t` and `DELETE FROM t` are `db.write(t)`; `FROM t` and `JOIN t`
+  are `db.read(t)`. `UPDATE t SET a = …` is `db.write(t.a)`; every other column form (`INSERT INTO t (a, b)`,
+  `SET (a, b) = …`, `SET x.a = …`) stays `db.write(t)`. Quoted names (`"t"`: letters, digits, `_`) are read as
+  written; unquoted ones are folded to lower case. A word after a `.` is always a name.
+- **Anything outside the subset is unreadable, so any table:** `$` other than `$n`, `[`, backticks, `#`, `@`,
+  a backslash, `\r` and other control characters, `E'`/`N'`/`X'`/`U&` prefixes, non-ASCII outside strings and
+  comments, `WITH`, `MERGE`, `REPLACE`, `UNION`/`INTERSECT`/`EXCEPT`, `USING`, `INTO` outside `INSERT INTO`,
+  `RETURNING`, `ON CONFLICT`, `EXECUTE`, `PREPARE`, `COPY`, `TABLE`, DDL, `STRAIGHT_JOIN`, a modifier such as
+  `LOW_PRIORITY`, a number glued to a word (`1INTO`, `0x1F`), `/*! … */` and `/*M! … */` comments, `x IN name`
+  without parentheses, a clause word used as an alias or column name (`FROM a offset, b`), a subquery in `SET`, a schema-qualified name
+  (`audit.orders`: schemas are not yet supported), a table list the scanner can't follow, more than one
+  statement.
+- SQL **functions, procedures and triggers are out of scope**: `SELECT purge_orders() FROM a` is
+  `db.read(a)`, and what the function's body does isn't seen.
+- The calls chained on that statement (`.bind(x)`, `.execute(&pool)`, `.fetch_all(&pool)`) add
+  nothing, and neither does a string given to `bind…` (a value, not SQL). That holds only when the first
+  call of the chain is a builder (a free `query(…)`, or `prepare`) whose literal was read, every call after it
+  is a method of a statement type (`Query`, `QueryAs`, `Map`, `Statement`, `SqlQuery`, …) on a short allow-list
+  (`bind`, `map`, `try_map`, `persistent`, then one executor such as `execute` or `fetch_*`, then `get`/`try_get`
+  on a row). `connect("postgres://…")?.execute(&sql)`, `self.conn("…").execute(&sql)`,
+  `query_row("…", …)?.execute(&sql)`, and any call that can add SQL (`sql`, `push`, `into_boxed`, `bind_raw`)
+  are `db`. A closure passed to a call is ordinary code: its own calls give their own facts.
+- Effects inside `macro_rules!` bodies and `cfg(not(rust_analyzer))` code aren't seen.
+- A trait method called through a generic bound (`fn run<E: Executor>(e: E)`) resolves to the trait, so the
+  impl's own SQL isn't seen.
+- Calls that only open or close (`begin`, `commit`, `rollback`, `connect`, `acquire`, `close`, `open`, …)
+  and have no SQL are `db.connect`: not a table, allowed by any `effects` entry for `db`.
+- **Anything else stays `db`, any table, and fails closed:** SQL built at runtime (`format!`,
+  concatenation, a variable, a constant), a literal the scanner can't read as one of those statements
+  (DDL, `TRUNCATE`, `COPY`, `CALL`, a table named by a placeholder, a table function), or a call through a
+  query builder or ORM. Such a site is never read as "no write": it breaks
+  `effects db.write(orders)` and matches `only_effect(Outbox, db.write(outbox))`. Only a bare `db`,
+  or a bare `db.read` together with a bare `db.write`, allows it; `effects db.read` alone does not.
+  Each is listed in the facts' `notes`
+  (`assay coverage`, `assay rules --facts`) as "may touch any table", with where and why.
 
 A function's effects include those of what it calls, when the call is static: a function, an
 inherent method, or a trait method on a known type. A call through `dyn Trait` or a generic
