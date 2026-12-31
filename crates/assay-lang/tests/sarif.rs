@@ -102,7 +102,9 @@ fn json_of(o: &Output) -> Value {
 
 /// Compares `doc` with `tests/golden/<name>.sarif.json`.
 fn golden(name: &str, doc: &Value) {
-    let path = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo")).join("tests/golden").join(format!("{name}.sarif.json"));
+    let path = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo"))
+        .join("tests/golden")
+        .join(format!("{name}.sarif.json"));
     let text = serde_json::to_string_pretty(doc).unwrap() + "\n";
     if std::env::var_os("ASSAY_UPDATE_GOLDEN").is_some() {
         std::fs::write(&path, &text).unwrap();

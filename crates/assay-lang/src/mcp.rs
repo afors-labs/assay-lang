@@ -634,7 +634,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // A "tool" that starts a grandchild, records its pid and waits.
         let script = dir.join("tool.sh");
-        std::fs::write(&script, format!("#!/bin/sh\nsleep 600 &\necho $! > {d}/pid.tmp\nmv {d}/pid.tmp {d}/pid\nwait\n", d = dir.display())).unwrap();
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nsleep 600 &\necho $! > {d}/pid.tmp\nmv {d}/pid.tmp {d}/pid\nwait\n", d = dir.display()),
+        )
+        .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let s = Server {
             root: dir.canonicalize().unwrap(),

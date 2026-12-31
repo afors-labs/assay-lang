@@ -1457,7 +1457,8 @@ mod hostile {
     use super::*;
 
     fn planted() -> PathBuf {
-        Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo")).join("../assay-lang/tests/draft/planted")
+        Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo"))
+            .join("../assay-lang/tests/draft/planted")
     }
 
     #[test]
@@ -1490,9 +1491,9 @@ mod hostile {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let base = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo")).join("../../target"));
+        let base = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| {
+            Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo")).join("../../target")
+        });
         let d = base.join("draft-bind-unit").join(name);
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("crate/src")).unwrap();

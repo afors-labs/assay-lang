@@ -11,7 +11,10 @@ fn example() -> PathBuf {
 }
 
 fn runtime() -> PathBuf {
-    Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo")).join("../assay-runtime").canonicalize().unwrap()
+    Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo"))
+        .join("../assay-runtime")
+        .canonicalize()
+        .unwrap()
 }
 
 /// A copy of the shop example, its spec and its code changed by `spec` and `code` (each `from`
