@@ -47,6 +47,38 @@ pub struct Syntax {
     pub sql: Vec<SqlCall>,
     /// Where each [`SqlCall`] is, by its `at`.
     pub sql_at: std::collections::HashMap<Pos, usize>,
+    /// The `macro_rules!` defined here whose body names a SQL client's macro or path, by name.
+    pub wrappers: std::collections::HashSet<String>,
+}
+
+/// Whether a `macro_rules!` body names a SQL client: a client crate's path (`sqlx::…`), or a
+/// `query*!` macro. Over-reading only makes an invocation coarse.
+fn names_client(tokens: TokenStream) -> bool {
+    const CRATES: &[&str] = &[
+        "sqlx",
+        "sqlx_core",
+        "sqlx_macros",
+        "sqlx_postgres",
+        "sqlx_sqlite",
+        "sqlx_mysql",
+        "postgres",
+        "tokio_postgres",
+        "deadpool_postgres",
+        "rusqlite",
+        "diesel",
+        "sea_orm",
+    ];
+    let toks: Vec<TokenTree> = tokens.into_iter().collect();
+    toks.iter().enumerate().any(|(i, t)| match t {
+        TokenTree::Group(g) => names_client(g.stream()),
+        TokenTree::Ident(id) => {
+            let n = id.to_string();
+            let punct = |j: usize, c: char| matches!(toks.get(j), Some(TokenTree::Punct(p)) if p.as_char() == c);
+            (CRATES.contains(&n.as_str()) && punct(i + 1, ':') && punct(i + 2, ':'))
+                || (n.starts_with("query") && punct(i + 1, '!'))
+        }
+        _ => false,
+    })
 }
 
 /// A call (`query("…")`, `conn.execute("…", p)`, `query!("…")`), as far as SQL goes.
@@ -57,6 +89,9 @@ pub struct SqlCall {
     /// The argument that holds the SQL (the first; the second of `Statement::from_string`), when
     /// it is a string literal.
     pub literal: Option<String>,
+    /// For a macro: the name as written (the last path segment), which a rename can make differ
+    /// from the macro the index resolved.
+    pub macro_name: Option<String>,
     /// For a method call: where each call of its receiver chain is named, the first call first
     /// (`query("…").bind(x).execute(&pool)`: `query` then `bind` for `execute`). Empty when the
     /// receiver isn't a call.
@@ -85,11 +120,22 @@ fn str_lit(e: &syn::Expr) -> Option<String> {
     }
 }
 
-/// The query of a `query!`-family macro: its first token must be one string literal, and the
-/// only thing after it a `,` or nothing. A `+` (sqlx joins literals that way), a `concat!`, a
-/// path or anything else is not read.
+/// The query of a `query!`-family macro: its first token must be one string literal (for
+/// `query_as!`, the first token after the output type's `,`), and the only thing after it a `,`
+/// or nothing. A `+` (sqlx joins literals that way), a `concat!`, a path or anything else is not
+/// read.
 fn macro_lit(m: &syn::Macro) -> Option<String> {
     let mut tokens = m.tokens.clone().into_iter();
+    if m.path.segments.last().is_some_and(|l| matches!(l.ident.to_string().as_str(), "query_as" | "query_as_unchecked"))
+    {
+        // `query_as!(Out, "…", args)`: the output type, up to the first `,`, comes first.
+        loop {
+            match tokens.next()? {
+                TokenTree::Punct(p) if p.as_char() == ',' => break,
+                _ => {}
+            }
+        }
+    }
     let sql = match tokens.next()? {
         TokenTree::Literal(l) => syn::parse_str::<syn::LitStr>(&l.to_string()).ok()?.value(),
         _ => return None,
@@ -496,6 +542,7 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
         self.out.sql.push(SqlCall {
             at,
             literal: m.args.iter().nth(sql_arg(&method)).and_then(str_lit),
+            macro_name: None,
             chain: self.chain_of(&m.receiver),
         });
         if matches!(method.as_str(), "commit" | "rollback") {
@@ -514,6 +561,7 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
                 self.out.sql.push(SqlCall {
                     at: self.pos(last.ident.span().start()),
                     literal: c.args.iter().nth(sql_arg(&name)).and_then(str_lit),
+                    macro_name: None,
                     chain: Vec::new(),
                 });
                 if name == "drop" && c.args.len() == 1 {
@@ -555,11 +603,21 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
         self.stmt_end.pop();
     }
 
+    fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
+        if let (Some(id), true) = (&m.ident, m.mac.path.is_ident("macro_rules")) {
+            if names_client(m.mac.tokens.clone()) {
+                self.out.wrappers.insert(id.to_string());
+            }
+        }
+        visit::visit_item_macro(self, m);
+    }
+
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         if let Some(last) = m.path.segments.last() {
             self.out.sql.push(SqlCall {
                 at: self.pos(last.ident.span().start()),
                 literal: macro_lit(m),
+                macro_name: Some(last.ident.to_string()),
                 chain: Vec::new(),
             });
         }
@@ -700,5 +758,11 @@ mod macro_lit_tests {
         assert_eq!(lit("sqlx::query!(QUERY)"), None);
         assert_eq!(lit("sqlx::query!(1)"), None);
         assert_eq!(lit("sqlx::query!()"), None);
+        // `query_as!` has the output type first; the query after it must still be one literal.
+        assert_eq!(lit("sqlx::query_as!(Row, \"DELETE FROM t\", a)").as_deref(), Some("DELETE FROM t"));
+        assert_eq!(lit("sqlx::query_as!(Row<A, B>, \"DELETE FROM t\")"), None);
+        assert_eq!(lit("sqlx::query_as!(Row, \"a\" + \"b\")"), None);
+        assert_eq!(lit("sqlx::query_as!(Row, SQL)"), None);
+        assert_eq!(lit("sqlx::query_as!(Row)"), None);
     }
 }

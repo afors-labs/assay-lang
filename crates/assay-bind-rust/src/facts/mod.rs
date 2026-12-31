@@ -37,13 +37,20 @@ pub fn extract(dir: &Path, package: &str) -> Result<Facts, String> {
     let mut tree = tree::Tree::default();
     let targets = targets(dir);
     tree.set_bin_roots(targets.bins);
+    let mut read = Vec::new();
+    let mut wrappers = std::collections::HashSet::new();
     for d in &docs {
         if !in_scope(&d.path) {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(dir.join(&d.path)) else { continue };
         let syn = syntax::read(&text).map_err(|e| format!("{}: {e}", d.path))?;
-        document(d, &syn, &package, &mut facts, &mut tree);
+        wrappers.extend(syn.wrappers.iter().cloned());
+        read.push((d, syn));
+    }
+    // A `macro_rules!` wrapper is seen by name across the crate's files, whichever file defines it.
+    for (d, syn) in &read {
+        document(d, syn, &wrappers, &package, &mut facts, &mut tree);
     }
     tree.resolve(&mut facts, targets.has_lib);
     Ok(facts)
@@ -98,7 +105,14 @@ fn innermost(fns: &[Reading], p: Pos) -> Option<usize> {
     fns.iter().enumerate().filter(|(_, r)| within(p, r.range)).max_by_key(|(_, r)| r.range.0).map(|(i, _)| i)
 }
 
-fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut Facts, tree: &mut tree::Tree) {
+fn document(
+    d: &scip::Document,
+    syn: &syntax::Syntax,
+    wrappers: &std::collections::HashSet<String>,
+    package: &str,
+    facts: &mut Facts,
+    tree: &mut tree::Tree,
+) {
     let loc = |p: Pos| Loc { file: d.path.clone(), line: p.0 + 1, col: p.1 + 1 };
     let in_test = |p: Pos| syn.tests.iter().any(|&r| within(p, r));
     tree.document(d, syn, package);
@@ -160,7 +174,7 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
         .filter(|o| !o.definition)
         .filter_map(|o| {
             let sym = scip::parse_symbol(&o.symbol)?;
-            sym.is_function().then(|| {
+            (sym.is_function() || is_client_macro(&sym)).then(|| {
                 let owner = sym.owner().0.unwrap_or_default();
                 (o.start, Callee { path: sym.path(), name: sym.name().to_string(), owner })
             })
@@ -180,7 +194,18 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
                 f.refs.push(Ref { to: o.symbol.clone(), at: loc(o.start) });
                 refs.push(o.start);
             }
-        } else if sym.is_function() {
+            // An invocation of the crate's own `macro_rules!` that names a SQL client in its body:
+            // its expansion isn't read, so it may touch any table.
+            if matches!(sym.descs.last(), Some(scip::Desc::Macro(n)) if wrappers.contains(n.as_str())) {
+                let via = format!("{}!", sym.name());
+                facts.notes.push(format!(
+                    "{}: `{via}` may touch any table: its body names a database client, and the effects of a `macro_rules!` aren't seen",
+                    loc(o.start)
+                ));
+                f.uses.push(Use { effect: "db".into(), via, at: loc(o.start) });
+                uses.push(o.start);
+            }
+        } else if sym.is_function() || is_client_macro(&sym) {
             for e in effects::of(&sym.path()) {
                 let found = if *e == "db" {
                     database(syn, &callees, &sym.path(), sym.name(), &sym.owner().0.unwrap_or_default(), o.start)
@@ -294,7 +319,11 @@ fn database(
     at: Pos,
 ) -> Vec<String> {
     if let Some(call) = syn.sql_at.get(&at).map(|&i| &syn.sql[i]) {
-        match statement_literal(path, name, call) {
+        // A macro's literal was found from the name as written; a renamed import
+        // (`use sqlx::query as query_as`) can make that differ from the resolved name, so it
+        // reads as coarse.
+        let renamed = call.macro_name.as_deref().is_some_and(|w| w != name);
+        match statement_literal(path, name, call).filter(|_| !renamed) {
             Some(lit) => {
                 if let Some(access) = sql::scan(lit) {
                     return access.iter().map(sql::Access::effect).collect();
@@ -314,6 +343,15 @@ fn database(
         return vec!["db.connect".into()];
     }
     vec!["db".into()]
+}
+
+/// A macro of a SQL client crate: a database use whether or not rust-analyzer could expand it
+/// (without `DATABASE_URL` or `.sqlx` data it can't, and the index then holds no call at all).
+/// Deny by default: only the macros of `NO_DATABASE` run nothing. `migrate!` is a database use.
+fn is_client_macro(sym: &scip::Symbol) -> bool {
+    const NO_DATABASE: &[&str] = &["params", "named_params"];
+    matches!(sym.descs.last(), Some(scip::Desc::Macro(n)) if !NO_DATABASE.contains(&n.as_str()))
+        && in_sql_client(&sym.path())
 }
 
 /// The literal of a call that is a statement call of a SQL client, when it is its query argument.
@@ -440,6 +478,8 @@ fn is_statement(name: &str) -> bool {
         "query_as_with",
         "query_scalar_with",
         "query_unchecked",
+        "query_as_unchecked",
+        "query_scalar_unchecked",
         "query_row",
         "query_map",
         "query_and_then",
@@ -470,6 +510,7 @@ fn in_sql_client(path: &str) -> bool {
         "sqlx_postgres::",
         "sqlx_sqlite::",
         "sqlx_mysql::",
+        "sqlx_macros::",
         "postgres::",
         "tokio_postgres::",
         "deadpool_postgres::",
