@@ -124,8 +124,11 @@ effect names the tables (reference §5.1):
   `concat!`, `format!`, a constant from elsewhere, a literal that isn't the query argument (the first
   argument; the second of `Statement::from_string`), or a literal given to `open`, `connect` or a
   `query_file!` macro (a path or a URL) is **`db`**. The strings of `mongodb`, `redis` and `sled` are never
-  scanned. The macros `query!` and friends give no fact at all today (the index has no function for a macro):
-  tracked separately.
+  scanned. An invocation of a SQL client's `query!`-family macro (`sqlx::query!`, `query_as!`, `query_scalar!`,
+  `query_unchecked!`, `query_file!`, …) is a database use, expanded or not (without `DATABASE_URL` or `.sqlx`
+  data the index holds no call for it): precise only when its whole query is one string literal the scanner reads
+  (for `query_as!`, the literal after the output type), **`db`** otherwise. A call chained on the macro follows
+  the same rules as one chained on `query(…)`. Macros that run no query (`migrate!`, `params!`, `table!`) are no use.
 - **The scanner reads an accepted subset of SQL** (reference §5.1): one statement, plain
   `SELECT … FROM … [JOIN …]`, `INSERT INTO t`, `UPDATE t SET col = <simple expression>, …`,
   `DELETE FROM t`. `INSERT INTO t` and `UPDATE t` and `DELETE FROM t` are `db.write(t)`; `FROM t` and `JOIN t`

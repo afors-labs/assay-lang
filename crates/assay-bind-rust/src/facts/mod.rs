@@ -160,7 +160,7 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
         .filter(|o| !o.definition)
         .filter_map(|o| {
             let sym = scip::parse_symbol(&o.symbol)?;
-            sym.is_function().then(|| {
+            (sym.is_function() || is_query_macro(&sym)).then(|| {
                 let owner = sym.owner().0.unwrap_or_default();
                 (o.start, Callee { path: sym.path(), name: sym.name().to_string(), owner })
             })
@@ -180,7 +180,7 @@ fn document(d: &scip::Document, syn: &syntax::Syntax, package: &str, facts: &mut
                 f.refs.push(Ref { to: o.symbol.clone(), at: loc(o.start) });
                 refs.push(o.start);
             }
-        } else if sym.is_function() {
+        } else if sym.is_function() || is_query_macro(&sym) {
             for e in effects::of(&sym.path()) {
                 let found = if *e == "db" {
                     database(syn, &callees, &sym.path(), sym.name(), &sym.owner().0.unwrap_or_default(), o.start)
@@ -316,6 +316,15 @@ fn database(
     vec!["db".into()]
 }
 
+/// A `query!`-family macro of a SQL client (`sqlx::query!`, `query_as!`, `query_scalar!`,
+/// `query_file!`, `query_unchecked!`…): its invocation is a database use whether or not
+/// rust-analyzer could expand it (without `DATABASE_URL` or `.sqlx` data it can't, and the index
+/// then holds no call at all). Other macros of a client (`migrate!`, `params!`, `table!`) run no
+/// query.
+fn is_query_macro(sym: &scip::Symbol) -> bool {
+    matches!(sym.descs.last(), Some(scip::Desc::Macro(n)) if n.starts_with("query")) && in_sql_client(&sym.path())
+}
+
 /// The literal of a call that is a statement call of a SQL client, when it is its query argument.
 fn statement_literal<'a>(path: &str, name: &str, call: &'a syntax::SqlCall) -> Option<&'a str> {
     if speaks_sql(path, name) && is_statement(name) {
@@ -440,6 +449,8 @@ fn is_statement(name: &str) -> bool {
         "query_as_with",
         "query_scalar_with",
         "query_unchecked",
+        "query_as_unchecked",
+        "query_scalar_unchecked",
         "query_row",
         "query_map",
         "query_and_then",

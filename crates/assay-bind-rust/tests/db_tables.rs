@@ -91,6 +91,10 @@ const COARSE: [&str; 12] = [
 type Read = (BTreeMap<String, Vec<String>>, Vec<String>);
 
 fn effects_of(code: &str) -> Option<Read> {
+    effects_with(STUB, code)
+}
+
+fn effects_with(stub: &str, code: &str) -> Option<Read> {
     let ok = std::process::Command::new("rust-analyzer").arg("--version").output().is_ok_and(|o| o.status.success());
     if !ok {
         // A skip inside a passing test never shows in libtest's output: fail instead, unless the
@@ -122,7 +126,7 @@ fn effects_of(code: &str) -> Option<Read> {
         "[package]\nname = \"sqlx\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
     )
     .unwrap();
-    std::fs::write(dir.join("sqlx/src/lib.rs"), STUB).unwrap();
+    std::fs::write(dir.join("sqlx/src/lib.rs"), stub).unwrap();
     std::fs::write(
         dir.join("app/Cargo.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nsqlx = { path = \"../sqlx\" }\nredis = { path = \"../redis\" }\n\n[workspace]\n",
@@ -238,5 +242,115 @@ fn chained_calls_are_silent_only_when_they_add_no_sql() {
     for f in ["p1_sql_appended", "p1_tail", "p6_query_row", "p6_after_executor"] {
         let line = CHAINS.lines().position(|l| l.contains(&format!("fn {f}("))).unwrap() + 1;
         assert!(notes.iter().any(|n| n.starts_with(&format!("src/lib.rs:{line}:"))), "{f}: {notes:?}");
+    }
+}
+
+/// The sqlx stub with the query macros. `expanding` is how rust-analyzer sees a build with
+/// `DATABASE_URL` or `.sqlx` data (each macro expands to a call into the crate); otherwise the
+/// macros expand to no call at all, as when the proc macro can't run.
+fn macro_stub(expanding: bool) -> String {
+    let body = |call: &str| if expanding { call.to_string() } else { "$crate::Query".to_string() };
+    let mut s = STUB.to_string();
+    s.push_str("pub fn query_scalar(_sql: &str) -> Query { Query }\n");
+    s.push_str("pub fn query_file(_path: &str) -> Query { Query }\n");
+    s.push_str(&format!(
+        "#[macro_export] macro_rules! query {{ ($sql:literal $(, $a:expr)* $(,)?) => {{ {} }}; ($($t:tt)*) => {{ {} }} }}\n",
+        body("$crate::query($sql)"),
+        body("$crate::Query")
+    ));
+    s.push_str(&format!(
+        "#[macro_export] macro_rules! query_as {{ ($ty:ty, $sql:literal $(, $a:expr)* $(,)?) => {{ {} }}; ($($t:tt)*) => {{ {} }} }}\n",
+        body("$crate::query($sql)"),
+        body("$crate::Query")
+    ));
+    s.push_str(&format!(
+        "#[macro_export] macro_rules! query_scalar {{ ($sql:literal $(, $a:expr)* $(,)?) => {{ {} }}; ($($t:tt)*) => {{ {} }} }}\n",
+        body("$crate::query_scalar($sql)"),
+        body("$crate::Query")
+    ));
+    s.push_str(&format!(
+        "#[macro_export] macro_rules! query_file {{ ($path:literal $(, $a:expr)* $(,)?) => {{ {} }} }}\n",
+        body("$crate::query_file($path)")
+    ));
+    // Not a query: nothing to count.
+    s.push_str("#[macro_export] macro_rules! migrate { ($path:literal) => { 0 } }\n");
+    s
+}
+
+const MACROS: &str = r##"
+use sqlx::Pool;
+
+pub fn m_write(p: &Pool) { sqlx::query!("INSERT INTO orders (id) VALUES ($1)", 1).execute(p); }
+pub fn m_read(p: &Pool) { sqlx::query!("SELECT id FROM orders").fetch_all(p); }
+pub fn m_row(p: &Pool) -> i32 { sqlx::query!("SELECT id FROM orders").fetch_one(p).get(0) }
+pub fn m_bound(p: &Pool) { sqlx::query!("UPDATE t SET a = 1").bind(1).execute(p); }
+pub fn m_as(p: &Pool) { sqlx::query_as!(i32, "DELETE FROM stock WHERE n = 0").execute(p); }
+pub fn m_scalar(p: &Pool) { sqlx::query_scalar!("SELECT count(*) FROM stock").fetch_one(p); }
+pub fn m_bare(_p: &Pool) { sqlx::query!("INSERT INTO outbox VALUES (1)"); }
+pub fn m_bare_as(_p: &Pool) { sqlx::query_as!(i32, "INSERT INTO outbox VALUES (1)"); }
+pub fn m_merge(p: &Pool) { sqlx::query!("MERGE INTO stock s USING i ON s.id = i.id WHEN MATCHED THEN UPDATE SET n = 1").execute(p); }
+pub fn m_schema(p: &Pool) { sqlx::query!("UPDATE public.orders SET a = 1").execute(p); }
+pub fn m_concat(p: &Pool) { sqlx::query!("INSERT INTO a " + "VALUES (1)").execute(p); }
+pub fn m_concat_macro(p: &Pool) { sqlx::query!(concat!("DELETE FROM ", "a")).execute(p); }
+pub fn m_const(p: &Pool) { sqlx::query!(SQL).execute(p); }
+pub fn m_file(p: &Pool) { sqlx::query_file!("queries/purge.sql").execute(p); }
+pub fn m_as_nonliteral(p: &Pool) { sqlx::query_as!(i32, SQL).execute(p); }
+pub fn m_appended(p: &Pool, tail: &str) { sqlx::query!("SELECT 1 FROM a").sql(tail).execute(p); }
+pub fn m_not_a_query() -> i32 { sqlx::migrate!("./migrations") }
+const SQL: &str = "DELETE FROM x";
+"##;
+
+const MACRO_COARSE: [&str; 9] = [
+    "m_merge",
+    "m_schema",
+    "m_concat",
+    "m_concat_macro",
+    "m_const",
+    "m_file",
+    "m_as_nonliteral",
+    "m_appended",
+    "m_bare_unreadable",
+];
+
+#[test]
+fn query_macros_are_database_use_expanded_or_not() {
+    let code = format!("{MACROS}pub fn m_bare_unreadable(_p: &Pool) {{ sqlx::query!(\"INSERT INTO\"); }}\n");
+    for expanding in [true, false] {
+        let Some((got, notes)) = effects_with(&macro_stub(expanding), &code) else { return };
+        let want = |f: &str, e: &[&str]| {
+            assert_eq!(
+                got.get(f).map(|v| v.as_slice()),
+                Some(&e.iter().map(|s| s.to_string()).collect::<Vec<_>>()[..]),
+                "expanding={expanding} {f}: {got:?}"
+            )
+        };
+        // Precise only for one literal in the scanner's subset.
+        want("m_write", &["db.write(orders)"]);
+        want("m_read", &["db.read(orders)"]);
+        want("m_row", &["db.read(orders)"]);
+        want("m_bound", &["db.write(t.a)"]);
+        want("m_as", &["db.write(stock)"]);
+        want("m_scalar", &["db.read(stock)"]);
+        want("m_bare", &["db.write(outbox)"]);
+        want("m_bare_as", &["db.write(outbox)"]);
+        // Anything else is coarse `db`, never nothing.
+        for f in ["m_merge", "m_schema", "m_concat", "m_concat_macro", "m_const", "m_file", "m_as_nonliteral"] {
+            want(f, &["db"]);
+        }
+        want("m_bare_unreadable", &["db"]);
+        // A call that adds SQL to the macro's statement is coarse too, beside the macro's own fact.
+        assert!(got["m_appended"].contains(&"db".to_string()), "{got:?}");
+        // A macro that isn't a query is no database use.
+        want("m_not_a_query", &[]);
+        // The coarse sites are named.
+        for f in MACRO_COARSE {
+            let line = code.lines().position(|l| l.contains(&format!("fn {f}("))).unwrap() + 1;
+            assert!(
+                notes
+                    .iter()
+                    .any(|n| n.starts_with(&format!("src/lib.rs:{line}:")) && n.contains("may touch any table")),
+                "expanding={expanding} {f}: {notes:?}"
+            );
+        }
     }
 }

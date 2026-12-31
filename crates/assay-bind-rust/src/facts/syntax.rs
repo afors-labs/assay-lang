@@ -85,11 +85,22 @@ fn str_lit(e: &syn::Expr) -> Option<String> {
     }
 }
 
-/// The query of a `query!`-family macro: its first token must be one string literal, and the
-/// only thing after it a `,` or nothing. A `+` (sqlx joins literals that way), a `concat!`, a
-/// path or anything else is not read.
+/// The query of a `query!`-family macro: its first token must be one string literal (for
+/// `query_as!`, the first token after the output type's `,`), and the only thing after it a `,`
+/// or nothing. A `+` (sqlx joins literals that way), a `concat!`, a path or anything else is not
+/// read.
 fn macro_lit(m: &syn::Macro) -> Option<String> {
     let mut tokens = m.tokens.clone().into_iter();
+    if m.path.segments.last().is_some_and(|l| matches!(l.ident.to_string().as_str(), "query_as" | "query_as_unchecked"))
+    {
+        // `query_as!(Out, "…", args)`: the output type, up to the first `,`, comes first.
+        loop {
+            match tokens.next()? {
+                TokenTree::Punct(p) if p.as_char() == ',' => break,
+                _ => {}
+            }
+        }
+    }
     let sql = match tokens.next()? {
         TokenTree::Literal(l) => syn::parse_str::<syn::LitStr>(&l.to_string()).ok()?.value(),
         _ => return None,
@@ -700,5 +711,11 @@ mod macro_lit_tests {
         assert_eq!(lit("sqlx::query!(QUERY)"), None);
         assert_eq!(lit("sqlx::query!(1)"), None);
         assert_eq!(lit("sqlx::query!()"), None);
+        // `query_as!` has the output type first; the query after it must still be one literal.
+        assert_eq!(lit("sqlx::query_as!(Row, \"DELETE FROM t\", a)").as_deref(), Some("DELETE FROM t"));
+        assert_eq!(lit("sqlx::query_as!(Row<A, B>, \"DELETE FROM t\")"), None);
+        assert_eq!(lit("sqlx::query_as!(Row, \"a\" + \"b\")"), None);
+        assert_eq!(lit("sqlx::query_as!(Row, SQL)"), None);
+        assert_eq!(lit("sqlx::query_as!(Row)"), None);
     }
 }
