@@ -129,6 +129,8 @@ struct Inner {
     hung: Cell<bool>,
     /// Set when a synchronous call raised the cut-short marker; cleared when the world catches it.
     unwinding: Cell<bool>,
+    /// Set once a synchronous call has cut an action short in this case (never cleared).
+    cut_sync: Cell<bool>,
     error: RefCell<Option<Stop>>,
     invariants: RefCell<Vec<Invariant>>,
     machines: RefCell<Vec<Machine>>,
@@ -150,7 +152,22 @@ const MAX_STEPS: usize = 40;
 /// The payload a synchronous call unwinds with when its action is cut short (a timeout, a
 /// crash, a stopped case). Private: only [`World::run`] and `concurrently` catch it, and every
 /// other panic is re-raised unchanged.
-struct CutShort;
+pub(crate) struct CutShort;
+
+thread_local! {
+    /// Whether a [`CutShort`] unwind is in flight on this thread (the panic hook reads it).
+    static CUTTING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Clears the flag after a case: an unwind that ended in a stopped case isn't in flight any more.
+pub(crate) fn clear_cutting() {
+    CUTTING.with(|c| c.set(false));
+}
+
+/// Whether a [`CutShort`] unwind is in flight: any panic the hook sees now is a second one.
+pub(crate) fn cutting() -> bool {
+    CUTTING.with(|c| c.get())
+}
 
 /// What polling an action under the world gave.
 enum Polled<T> {
@@ -178,6 +195,7 @@ impl World {
             crashed: Cell::new(false),
             hung: Cell::new(false),
             unwinding: Cell::new(false),
+            cut_sync: Cell::new(false),
             error: RefCell::new(None),
             invariants: RefCell::new(Vec::new()),
             machines: RefCell::new(Vec::new()),
@@ -441,6 +459,7 @@ impl World {
         Q: fmt::Debug + 'static,
         T: 'static,
     {
+        self.refuse_if_caught();
         self.pause().await;
         let Some((value, timed_out)) = self.decide(op, record, ok, err) else {
             // Out of choices: the case stops here.
@@ -471,20 +490,43 @@ impl World {
         Q: fmt::Debug + 'static,
         T: 'static,
     {
+        self.refuse_if_caught();
         let Some((value, timed_out)) = self.decide(op, record, ok, err) else { self.cut_short() };
-        if timed_out {
-            self.0.hung.set(true);
-            self.cut_short();
-        }
         if self.halted() {
             // A crash after the call, or a broken invariant: the caller never sees the response.
+            // Checked before the timeout, as on the async path, so a call that is both leaves
+            // no `hung` behind the restart.
+            self.cut_short();
+        }
+        if timed_out {
+            self.0.hung.set(true);
             self.cut_short();
         }
         value
     }
 
+    /// A call made while the marker is outstanding means the subject caught it and carried on.
+    fn refuse_if_caught(&self) {
+        if self.0.unwinding.get() {
+            self.halt(fail(CAUGHT.to_string()));
+            self.cut_short();
+        }
+    }
+
+    /// Whether a synchronous call has cut an action short in this case.
+    pub(crate) fn was_cut_short(&self) -> bool {
+        self.0.cut_sync.get()
+    }
+
+    /// The error the world has stopped on and nothing has taken yet.
+    pub(crate) fn take_pending_error(&self) -> Option<Stop> {
+        self.0.error.borrow_mut().take()
+    }
+
     fn cut_short(&self) -> ! {
         self.0.unwinding.set(true);
+        self.0.cut_sync.set(true);
+        CUTTING.with(|c| c.set(true));
         resume_unwind(Box::new(CutShort))
     }
 
@@ -494,13 +536,23 @@ impl World {
         match catch_unwind(AssertUnwindSafe(f)) {
             Ok(Poll::Ready(v)) => {
                 if self.0.unwinding.replace(false) {
+                    CUTTING.with(|c| c.set(false));
                     self.halt(fail(CAUGHT.to_string()));
                 }
                 Polled::Ready(v)
             }
-            Ok(Poll::Pending) => Polled::Pending,
+            Ok(Poll::Pending) => {
+                // The poll returned normally with the marker outstanding: the subject caught
+                // it and went on to wait (or to call again).
+                if self.0.unwinding.replace(false) {
+                    CUTTING.with(|c| c.set(false));
+                    self.halt(fail(CAUGHT.to_string()));
+                }
+                Polled::Pending
+            }
             Err(p) if p.is::<CutShort>() => {
                 self.0.unwinding.set(false);
+                CUTTING.with(|c| c.set(false));
                 Polled::Cut
             }
             Err(p) => resume_unwind(p),

@@ -262,11 +262,23 @@ operation, and every invariant run in a **world** (reference §8.6), built fresh
   `async` call that never returns (the action's result is `None`; a crash restarts). Any other
   panic is re-raised unchanged, so a real panic in the code under test still fails the case.
   **The subject must not catch it**: a `catch_unwind`, or a thread pool or `spawn_blocking`
-  that turns a panic into an error, around a call to an external swallows the marker, and a
-  case whose action then returns normally fails with "the subject caught assay's timeout
-  unwind". A lock the cut-short call held is poisoned for the rest of that case (the
-  component is the same one after a restart); each case builds its components afresh, so
-  nothing leaks into the next.
+  that turns a panic into an error, around a call to an external swallows the marker. Whether
+  the action then returns, awaits, or calls another external, the case fails with "the subject
+  caught assay's timeout unwind".
+
+  Limitations of cutting a synchronous call short by unwinding (a real cancellation or restart
+  drops the future or starts a fresh process; neither unwinds):
+  - A lock the cut-short call held is poisoned, and the component is the same one after a
+    restart (components aren't rebuilt on restart yet; follow-up ASSAY-RESTART-REBUILD). A later
+    panic that is a `PoisonError`, in a case where assay cut a call short, therefore makes the
+    case **inconclusive** with that reason, never a violation. A `Drop` that branches on
+    `std::thread::panicking()` takes its panic branch where a real cancellation wouldn't.
+  - A `Drop` that panics, or an `extern "C"` frame, between the action and the call aborts the
+    process during the unwind. The panic hook prints a line saying why, but the case can't be
+    reported.
+  - A synchronous call made outside `World::run` (a `then` check, a `where` condition) that is
+    cut short leaves the case inconclusive.
+
 - **The scheduler** runs `concurrently(…)`'s actions one step at a time, choosing at every
   await point (a read, a commit, a call to an `async` external) which goes next. A
   synchronous call to an external is a crash point and a fault point, never a switch point:

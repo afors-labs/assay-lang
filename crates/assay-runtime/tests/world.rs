@@ -476,7 +476,7 @@ fn under_faults_a_synchronous_call_can_time_out_and_cut_the_action_short() {
 
 #[test]
 fn a_timed_out_synchronous_call_inside_concurrently_drops_only_its_action() {
-    let v = one(&[2, 0], |c| {
+    let v = one(&[0, 2], |c| {
         let w = c.world();
         w.faults("Clock");
         let rs = w.run(async {
@@ -491,7 +491,7 @@ fn a_timed_out_synchronous_call_inside_concurrently_drops_only_its_action() {
         })?;
         ensure(rs.is_some(), || "the run was cut short".into())?;
         let rs = rs.unwrap();
-        ensure(rs.iter().flatten().any(|v| *v == 2), || format!("{rs:?}"))?;
+        ensure(rs[0].is_none() && rs[1] == Some(2), || format!("{rs:?}"))?;
         ensure(w.calls::<StampCall>("Clock.stamp").len() == 1, || "the call wasn't recorded".into())
     });
     assert_eq!(v.status, Status::Holds, "{v}");
@@ -573,7 +573,9 @@ fn the_same_choices_replay_the_same_synchronous_outcome() {
 }
 
 #[test]
-fn a_lock_held_by_a_cut_short_call_is_poisoned_until_the_case_ends() {
+fn a_lock_poisoned_by_a_cut_short_call_makes_the_case_inconclusive_not_violated() {
+    // The invariant-walk shape: one component, a call that times out while it holds its lock,
+    // then another operation on the same component that locks.
     let v = one(&[2], |c| {
         let w = c.world();
         w.faults("Clock");
@@ -585,10 +587,131 @@ fn a_lock_held_by_a_cut_short_call_is_poisoned_until_the_case_ends() {
             stamp(&w2)
         })?;
         ensure(r.is_none(), || format!("{r:?}"))?;
-        // What a restart does with a component that was mid-call: its lock stays poisoned for
-        // this case (a new case builds its components afresh).
-        let poisoned = lock.lock().is_err();
-        ensure(poisoned, || "the lock wasn't poisoned".into())
+        let again = lock.clone();
+        w.run(async move {
+            *again.lock().unwrap() += 1;
+        })?;
+        Ok(())
+    });
+    assert_ne!(v.status, Status::Violated, "{v}");
+    assert_eq!(v.status, Status::Vacuous, "{v}");
+    let r = v.reason.clone().unwrap_or_default();
+    assert!(r.contains("poisoned by assay's cut-short"), "{r}");
+}
+
+#[test]
+fn a_real_poison_error_without_a_cut_short_still_fails_the_case() {
+    let v = one(&[], |c| {
+        let w = c.world();
+        let lock = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let l = lock.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = l.lock().unwrap();
+            panic!("a real bug");
+        })
+        .join();
+        w.run(async { *lock.lock().unwrap() += 1 })?;
+        Ok(())
+    });
+    assert_eq!(v.status, Status::Violated, "{v}");
+}
+
+#[test]
+fn a_subject_that_catches_the_unwind_and_then_awaits_fails_the_case() {
+    let v = one(&[2], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        let _ = w.run(async {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stamp(&w)));
+            yield_later().await;
+            5
+        })?;
+        Ok(())
+    });
+    assert_eq!(v.status, Status::Violated, "{v}");
+    let m = v.counterexample.unwrap().message;
+    assert!(m.contains("subject caught assay's timeout unwind"), "{m}");
+}
+
+async fn yield_later() {
+    assay_runtime::world::yield_now().await
+}
+
+#[test]
+fn a_subject_that_catches_the_unwind_and_calls_again_fails_the_case() {
+    // The first call times out and is caught; the second is a call too, and times out uncaught.
+    let v = one(&[2, 2], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        let _ = w.run(async {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stamp(&w)));
+            stamp(&w)
+        })?;
+        Ok(())
+    });
+    assert_eq!(v.status, Status::Violated, "{v}");
+    let m = v.counterexample.unwrap().message;
+    assert!(m.contains("subject caught assay's timeout unwind"), "{m}");
+}
+
+#[test]
+fn a_synchronous_call_outside_run_that_times_out_is_inconclusive_not_a_panic() {
+    let v = one(&[2], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        let _ = stamp(&w); // a `then` check's call: outside `w.run`
+        Ok(())
+    });
+    assert_ne!(v.status, Status::Violated, "{v}");
+    assert_eq!(v.status, Status::Vacuous, "{v}");
+}
+
+#[test]
+fn a_timeout_that_is_also_the_crash_point_leaves_nothing_hung_after_the_restart() {
+    // Choices: the crash point (after the first effect), then the call's outcome: a timeout.
+    let v = one(&[1, 2], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        w.crash()?;
+        let r = w.run(async { stamp(&w) })?;
+        ensure(r.is_none(), || format!("{r:?}"))?;
+        let again = w.run(async {
+            assay_runtime::world::yield_now().await;
+            3
+        })?;
+        ensure(again == Some(3), || format!("a later action was reported cut short: {again:?}"))
     });
     assert_eq!(v.status, Status::Holds, "{v}");
+}
+
+struct PanicOnDrop;
+
+impl Drop for PanicOnDrop {
+    fn drop(&mut self) {
+        panic!("destructor bug");
+    }
+}
+
+#[test]
+fn a_panicking_destructor_during_the_unwind_is_explained() {
+    if std::env::var_os("ASSAY_TEST_DROP_PANIC").is_some() {
+        let _ = one(&[2], |c| {
+            let w = c.world();
+            w.faults("Clock");
+            let _ = w.run(async {
+                let _g = PanicOnDrop;
+                stamp(&w)
+            })?;
+            Ok(())
+        });
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_panicking_destructor_during_the_unwind_is_explained", "--nocapture", "--test-threads=1"])
+        .env("ASSAY_TEST_DROP_PANIC", "1")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "expected an abort: {err}");
+    assert!(err.contains("a destructor panicked while assay cut a synchronous call short"), "{err}");
 }
