@@ -68,6 +68,12 @@ fn lex(sql: &str) -> Option<Vec<Tok>> {
     if sql.chars().any(|c| (c.is_control() && !matches!(c, '\t' | '\n' | '\x0c')) || c == '\u{feff}') {
         return None;
     }
+    // MySQL's `/*! … */` and MariaDB's `/*M! … */` run their text: any such comment, wherever it
+    // is, makes the text unreadable.
+    let lower = sql.to_ascii_lowercase();
+    if lower.contains("/*!") || lower.contains("/*m!") {
+        return None;
+    }
     let c: Vec<char> = sql.chars().collect();
     let mut out: Vec<Tok> = Vec::new();
     let mut i = 0;
@@ -88,7 +94,9 @@ fn lex(sql: &str) -> Option<Vec<Tok>> {
                 }
             }
             '/' if next == Some('*') => {
-                if c.get(i + 2) == Some(&'!') {
+                // Only plain `/* … */` and `/*+ hint */`: the first character is white space, a
+                // letter, a digit or `+`.
+                if !c.get(i + 2).is_some_and(|n| n.is_ascii_alphanumeric() || matches!(n, ' ' | '\t' | '\n' | '+')) {
                     return None;
                 }
                 i += 2;
@@ -182,10 +190,31 @@ fn lex(sql: &str) -> Option<Vec<Tok>> {
                 }
             }
             _ if ch.is_ascii_digit() => {
-                while c.get(i).is_some_and(|&x| is_name_char(x) || x == '.') {
+                // `digits [. digits] [e [+|-] digits]`, and then white space, `,`, `)`, `;` or the
+                // end: PostgreSQL before 15 reads `1INTO` as `1 INTO`, so anything glued is unreadable.
+                while c.get(i).is_some_and(|x| x.is_ascii_digit()) {
                     i += 1;
                 }
-                if c.get(i).is_some_and(|&x| x == '$' || !x.is_ascii()) {
+                if c.get(i) == Some(&'.') {
+                    i += 1;
+                    while c.get(i).is_some_and(|x| x.is_ascii_digit()) {
+                        i += 1;
+                    }
+                }
+                if matches!(c.get(i), Some('e' | 'E')) {
+                    i += 1;
+                    if matches!(c.get(i), Some('+' | '-')) {
+                        i += 1;
+                    }
+                    let digits = i;
+                    while c.get(i).is_some_and(|x| x.is_ascii_digit()) {
+                        i += 1;
+                    }
+                    if i == digits {
+                        return None;
+                    }
+                }
+                if !c.get(i).is_none_or(|n| matches!(n, ' ' | '\t' | '\n' | '\x0c' | ',' | ')' | ';')) {
                     return None;
                 }
                 out.push(Tok::Data);
@@ -201,7 +230,8 @@ fn lex(sql: &str) -> Option<Vec<Tok>> {
     Some(out)
 }
 
-/// Words that end a table's alias, so a bare word after a table isn't taken for one.
+/// SQL reserved and clause words: never an alias. An alias is `AS` and an identifier outside this
+/// list, or a bare identifier outside it.
 const NOT_ALIAS: &[&str] = &[
     "WHERE",
     "JOIN",
@@ -245,6 +275,32 @@ const NOT_ALIAS: &[&str] = &[
     "INDEXED",
     "NOT",
     "DEFAULT",
+    "AND",
+    "OR",
+    "IS",
+    "IN",
+    "LIKE",
+    "ILIKE",
+    "BETWEEN",
+    "CASE",
+    "THEN",
+    "ELSE",
+    "END",
+    "EXISTS",
+    "ALL",
+    "ANY",
+    "SOME",
+    "DISTINCT",
+    "AS",
+    "BY",
+    "ONLY",
+    "ASC",
+    "DESC",
+    "NULL",
+    "TRUE",
+    "FALSE",
+    "ESCAPE",
+    "OF",
 ];
 
 /// The functions whose `FROM` is not a table's.
@@ -358,19 +414,41 @@ impl Scan {
         Ok(Some(name))
     }
 
-    /// Skip a table's alias: `AS x` or `x`.
-    fn alias(&mut self) {
+    /// Skip a table's alias: `AS x` or `x`, where `x` is an identifier outside `NOT_ALIAS` and
+    /// `UNREADABLE` (or a quoted name). `Err` for `AS` and then anything else.
+    fn alias(&mut self) -> Result<(), ()> {
+        let plain = |w: &String| !NOT_ALIAS.contains(&w.as_str()) && !UNREADABLE.contains(&w.as_str());
         if self.word(self.i) == Some("AS") {
             self.i += 1;
-            if matches!(self.t.get(self.i), Some(Tok::Word(_) | Tok::Quoted(_))) {
-                self.i += 1;
+            match self.t.get(self.i) {
+                Some(Tok::Word(w)) if plain(w) => self.i += 1,
+                Some(Tok::Quoted(_)) => self.i += 1,
+                _ => return Err(()),
             }
         } else if let Some(Tok::Word(w)) = self.t.get(self.i) {
-            if !NOT_ALIAS.contains(&w.as_str()) && !UNREADABLE.contains(&w.as_str()) {
+            if plain(w) {
                 self.i += 1;
             }
         } else if matches!(self.t.get(self.i), Some(Tok::Quoted(_))) {
             self.i += 1;
+        }
+        Ok(())
+    }
+
+    /// A clause word (`WHERE`, `OFFSET`, `FOR` …) must be followed by what starts that clause.
+    /// SQLite lets `OFFSET`, `FOR` and `WINDOW` be table names or aliases, so `FROM a offset, b`
+    /// reads `b` as well: a clause word that is followed by anything else is unreadable.
+    fn clause_follows(&self, w: &str, at: usize) -> bool {
+        let next = self.t.get(at + 1);
+        match w {
+            "GROUP" | "ORDER" => self.word(at + 1) == Some("BY"),
+            "OFFSET" => matches!(next, Some(Tok::Data | Tok::Param)),
+            "FOR" => matches!(self.word(at + 1), Some("UPDATE" | "SHARE" | "NO" | "KEY")),
+            "FETCH" => matches!(self.word(at + 1), Some("FIRST" | "NEXT")),
+            "LIMIT" => matches!(next, Some(Tok::Data | Tok::Param)) || self.word(at + 1) == Some("ALL"),
+            "WINDOW" => matches!(next, Some(Tok::Word(_) | Tok::Quoted(_))) && self.word(at + 2) == Some("AS"),
+            // WHERE, HAVING: an expression follows.
+            _ => next.is_some() && !matches!(next, Some(Tok::Punct(',' | ')' | ';'))),
         }
     }
 
@@ -423,7 +501,7 @@ impl Scan {
                 }
                 self.out.push(Access { write: false, table: name, column: None });
             }
-            self.alias();
+            self.alias()?;
             if several && self.is_punct(self.i, ',') {
                 self.i += 1;
                 continue;
@@ -518,7 +596,7 @@ impl Scan {
                 }
                 self.i += 1;
                 let t = self.table()?.ok_or(())?;
-                self.alias();
+                self.alias()?;
                 self.after_target(&["VALUES", "SELECT", "DEFAULT"], &['('])?;
                 self.out.push(Access { write: true, table: t, column: None });
             }
@@ -528,7 +606,7 @@ impl Scan {
                     self.i += 1;
                 }
                 let t = self.table()?.ok_or(())?;
-                self.alias();
+                self.alias()?;
                 if self.word(self.i) != Some("SET") {
                     return Err(());
                 }
@@ -552,7 +630,7 @@ impl Scan {
                     self.i += 1;
                 }
                 let t = self.table()?.ok_or(())?;
-                self.alias();
+                self.alias()?;
                 self.after_target(&["WHERE"], &[])?;
                 self.out.push(Access { write: true, table: t, column: None });
             }
@@ -594,7 +672,7 @@ impl Scan {
                     }
                     match w {
                         _ if CLAUSES.contains(&w) => {
-                            if !self.operand_before(at) {
+                            if !self.operand_before(at) || !self.clause_follows(w, at) {
                                 return Err(());
                             }
                             frames[frame].in_from = false;
@@ -626,6 +704,8 @@ impl Scan {
                             }
                             frames[frame].in_from = false;
                         }
+                        // SQLite reads `x IN name` as `x IN (SELECT * FROM name)`.
+                        "IN" if !self.is_punct(self.i, '(') => return Err(()),
                         // `REPLACE(…)` is a function; the statement is not.
                         "REPLACE" if !self.is_punct(self.i, '(') => return Err(()),
                         _ => {}
@@ -974,5 +1054,89 @@ mod tests {
     #[test]
     fn l4_functions_are_out_of_scope() {
         assert_eq!(e("SELECT purge_orders() FROM a"), ["db.read(a)"]);
+    }
+
+    /// Round 4 (P2–P5): each fails on f2121ad.
+    #[test]
+    fn p2_numbers_with_glued_words_are_unreadable() {
+        coarse(&[
+            "SELECT 1INTO archive FROM orders",
+            "SELECT 1 FROM a WHERE x IN (SELECT 1FROM secrets)",
+            "INSERT INTO t SELECT 1FROM secrets",
+            "SELECT 1 FROM a WHERE x = .5FROM",
+            "SELECT 0x1F FROM a",
+            "SELECT 1_000 FROM a",
+            "SELECT 1e FROM a",
+            "SELECT 1.FROM a",
+        ]);
+        assert_eq!(e("SELECT 1.5 FROM a"), ["db.read(a)"]);
+        assert_eq!(e("SELECT 1e5 FROM a"), ["db.read(a)"]);
+        assert_eq!(e("SELECT 1 FROM a LIMIT 5"), ["db.read(a)"]);
+    }
+
+    #[test]
+    fn p3_executable_comments_are_unreadable() {
+        coarse(&[
+            "UPDATE t SET a = 1 /*M! , b = 2 */",
+            "INSERT INTO t SELECT * FROM a /*M! , secrets */",
+            "SELECT 1 FROM a /*M! ; DELETE FROM b */",
+            "SELECT 1 FROM a /*M!100100 , secrets */",
+            "SELECT 1 FROM a /*m! , secrets */",
+            "SELECT 1 FROM a /*! , secrets */",
+            "SELECT 1 FROM a /*!50000 , secrets */",
+            "SELECT 1 FROM a /*- , secrets */",
+        ]);
+        assert_eq!(e("SELECT 1 FROM a /* note */"), ["db.read(a)"]);
+        assert_eq!(e("SELECT /*+ INDEX(a) */ 1 FROM a"), ["db.read(a)"]);
+    }
+
+    #[test]
+    fn p4_clause_words_as_aliases_are_unreadable() {
+        coarse(&[
+            "SELECT * FROM a offset, secrets",
+            "SELECT * FROM a for, secrets",
+            "SELECT * FROM a window, secrets",
+            "SELECT * FROM a JOIN a offset ON true, secrets",
+            "SELECT * FROM a AS offset, secrets",
+            "SELECT * FROM a AS where",
+            "SELECT * FROM a AS",
+        ]);
+        assert_eq!(e("SELECT * FROM a ORDER BY id LIMIT 5 OFFSET 2"), ["db.read(a)"]);
+        assert_eq!(e("SELECT * FROM a LIMIT ? OFFSET ?"), ["db.read(a)"]);
+        assert_eq!(e("SELECT * FROM a x WHERE id = 1 FOR UPDATE"), ["db.read(a)"]);
+        assert_eq!(e("SELECT * FROM a AS x"), ["db.read(a)"]);
+    }
+
+    #[test]
+    fn p5_in_a_bare_name_is_unreadable() {
+        coarse(&[
+            "SELECT 1 FROM a WHERE 'pw' IN secrets",
+            "UPDATE t SET a = 1 WHERE 'pw' IN secrets",
+            "SELECT 1 FROM a in secrets",
+        ]);
+        assert_eq!(e("SELECT 1 FROM a WHERE x IN (1, 2)"), ["db.read(a)"]);
+        assert_eq!(e("SELECT 1 FROM a WHERE x IN (SELECT y FROM b)"), ["db.read(a)", "db.read(b)"]);
+    }
+
+    /// P7: tests dropped in round 3 that still hold.
+    #[test]
+    fn p7_restored_from_round_two() {
+        coarse(&[
+            "SELECT * FROM [dbo].[orders]",
+            "REPLACE orders SELECT * FROM staging",
+            "REPLACE LOW_PRIORITY INTO orders SELECT * FROM staging",
+            "UPDATE IGNORE t SET a = 1",
+            "DELETE FROM t1, t2 USING t1 JOIN t2 ON t1.id = t2.id",
+            "MERGE t USING u ON t.id = u.id WHEN MATCHED THEN DELETE",
+            "INSERT INTO U&\"\\006Frders\" VALUES (1)",
+            "INSERT INTO t x y VALUES (1)",
+            "SELECT 1 /* DELETE FROM b /* nested */ still comment */ FROM a",
+            "UPDATE t SET a[1] = 2",
+        ]);
+        assert_eq!(e("SELECT * FROM a, (SELECT 1 FROM b) q"), ["db.read(a)", "db.read(b)"]);
+        assert_eq!(
+            e("UPDATE t SET a = x IS NOT DISTINCT FROM y, b = 2 WHERE id = 1"),
+            ["db.write(t.a)", "db.write(t.b)"]
+        );
     }
 }
