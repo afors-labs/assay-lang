@@ -253,9 +253,9 @@ mod tests {
     use super::{write_out, WriteError};
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let base = std::env::var_os("CARGO_TARGET_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let base = std::env::var_os("CARGO_TARGET_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| {
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo")).join("../../target")
+        });
         let d = base.join("draft-unit").join(name);
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();

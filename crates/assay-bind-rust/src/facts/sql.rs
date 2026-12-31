@@ -1031,7 +1031,9 @@ mod tests {
         let _ = scan(&strings);
         let dollars = format!("SELECT 1 FROM a WHERE {}", "$a$ $a$ ".repeat(100_000));
         assert_eq!(effects(&dollars), None);
-        assert!(start.elapsed().as_secs() < 5, "scanning is not linear");
+        // 60 s, not 5 s: a debug build on a loaded machine is slow, and the quadratic case this catches
+        // needs ~10^9-10^10 copies. TODO: count steps instead of timing.
+        assert!(start.elapsed().as_secs() < 60, "scanning is not linear");
     }
 
     #[test]

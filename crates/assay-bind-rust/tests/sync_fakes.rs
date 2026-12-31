@@ -96,7 +96,7 @@ fn run(slug: &str, charge_pending: bool) -> (bool, String) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::create_dir_all(dir.join("tests")).unwrap();
-    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assay-runtime");
+    let runtime = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo")).join("../assay-runtime");
     std::fs::write(
         dir.join("Cargo.toml"),
         format!(
@@ -161,7 +161,7 @@ fn the_stubs_of_a_synchronous_external_conform() {
     let dir = target.join("sync-conform");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
-    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assay-runtime");
+    let runtime = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo")).join("../assay-runtime");
     std::fs::write(
         dir.join("Cargo.toml"),
         format!(

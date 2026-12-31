@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 mod common;
 
 fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("run under cargo")).join("../..")
 }
 
 fn module(rel: &str) -> assay_ir::Module {
