@@ -249,7 +249,9 @@ fn chained_calls_are_silent_only_when_they_add_no_sql() {
 /// `DATABASE_URL` or `.sqlx` data (each macro expands to a call into the crate); otherwise the
 /// macros expand to no call at all, as when the proc macro can't run.
 fn macro_stub(expanding: bool) -> String {
-    let body = |call: &str| if expanding { call.to_string() } else { "$crate::Query".to_string() };
+    // Not expanding: the proc macro failed, so the expression has no type and `.execute` no symbol.
+    let body =
+        |call: &str| if expanding { call.to_string() } else { "compile_error!(\"no DATABASE_URL\")".to_string() };
     let mut s = STUB.to_string();
     s.push_str("pub fn query_scalar(_sql: &str) -> Query { Query }\n");
     s.push_str("pub fn query_file(_path: &str) -> Query { Query }\n");
@@ -272,12 +274,38 @@ fn macro_stub(expanding: bool) -> String {
         "#[macro_export] macro_rules! query_file {{ ($path:literal $(, $a:expr)* $(,)?) => {{ {} }} }}\n",
         body("$crate::query_file($path)")
     ));
-    // Not a query: nothing to count.
+    for (name, call) in
+        [("query_unchecked", "$crate::query($sql)"), ("query_scalar_unchecked", "$crate::query_scalar($sql)")]
+    {
+        s.push_str(&format!(
+            "#[macro_export] macro_rules! {name} {{ ($sql:literal $(, $a:expr)* $(,)?) => {{ {} }}; ($($t:tt)*) => {{ {} }} }}\n",
+            body(call),
+            body("$crate::Query")
+        ));
+    }
+    s.push_str(&format!(
+        "#[macro_export] macro_rules! query_as_unchecked {{ ($ty:ty, $sql:literal $(, $a:expr)* $(,)?) => {{ {} }}; ($($t:tt)*) => {{ {} }} }}\n",
+        body("$crate::query($sql)"),
+        body("$crate::Query")
+    ));
+    s.push_str(&format!(
+        "#[macro_export] macro_rules! query_file_as {{ ($ty:ty, $path:literal $(, $a:expr)* $(,)?) => {{ {} }} }}\n",
+        body("$crate::query_file($path)")
+    ));
+    s.push_str(&format!(
+        "#[macro_export] macro_rules! query_file_unchecked {{ ($path:literal $(, $a:expr)* $(,)?) => {{ {} }} }}\n",
+        body("$crate::query_file($path)")
+    ));
+    // Not a query, but a database use all the same (deny by default).
     s.push_str("#[macro_export] macro_rules! migrate { ($path:literal) => { 0 } }\n");
+    // A client macro that runs nothing.
+    s.push_str("#[macro_export] macro_rules! params { ($($t:tt)*) => { 0 } }\n");
     s
 }
 
 const MACROS: &str = r##"
+use sqlx::query as q;
+use sqlx::query as query_as;
 use sqlx::Pool;
 
 pub fn m_write(p: &Pool) { sqlx::query!("INSERT INTO orders (id) VALUES ($1)", 1).execute(p); }
@@ -296,11 +324,23 @@ pub fn m_const(p: &Pool) { sqlx::query!(SQL).execute(p); }
 pub fn m_file(p: &Pool) { sqlx::query_file!("queries/purge.sql").execute(p); }
 pub fn m_as_nonliteral(p: &Pool) { sqlx::query_as!(i32, SQL).execute(p); }
 pub fn m_appended(p: &Pool, tail: &str) { sqlx::query!("SELECT 1 FROM a").sql(tail).execute(p); }
-pub fn m_not_a_query() -> i32 { sqlx::migrate!("./migrations") }
+pub fn m_migrate() -> i32 { sqlx::migrate!("./migrations") }
+pub fn m_params() -> i32 { sqlx::params!(1) }
+pub fn m_unchecked(p: &Pool) { sqlx::query_unchecked!("DELETE FROM a").execute(p); }
+pub fn m_scalar_unchecked(p: &Pool) { sqlx::query_scalar_unchecked!("SELECT 1 FROM b").fetch_one(p); }
+pub fn m_as_unchecked(p: &Pool) { sqlx::query_as_unchecked!(i32, "UPDATE c SET a = 1").execute(p); }
+pub fn m_file_as(p: &Pool) { sqlx::query_file_as!(i32, "x.sql").execute(p); }
+pub fn m_file_unchecked(p: &Pool) { sqlx::query_file_unchecked!("x.sql").execute(p); }
+pub fn m_renamed(p: &Pool) { q!("DELETE FROM b").execute(p); }
+pub fn m_renamed_as(p: &Pool) { query_as!("DELETE FROM orders WHERE id = $1", "SELECT 1 FROM audit").execute(p); }
+pub fn m_inside_macro() { println!("{:?}", sqlx::query!("DELETE FROM b")); }
+macro_rules! sel { ($s:literal) => { sqlx::query!($s) } }
+pub fn m_wrapper(p: &Pool) { sel!("DELETE FROM b").execute(p); }
 const SQL: &str = "DELETE FROM x";
 "##;
 
-const MACRO_COARSE: [&str; 9] = [
+const MACRO_COARSE: [&str; 16] = [
+    "m_renamed",
     "m_merge",
     "m_schema",
     "m_concat",
@@ -310,6 +350,12 @@ const MACRO_COARSE: [&str; 9] = [
     "m_as_nonliteral",
     "m_appended",
     "m_bare_unreadable",
+    "m_migrate",
+    "m_file_as",
+    "m_file_unchecked",
+    "m_renamed_as",
+    "m_inside_macro",
+    "m_wrapper",
 ];
 
 #[test]
@@ -339,11 +385,29 @@ fn query_macros_are_database_use_expanded_or_not() {
         }
         want("m_bare_unreadable", &["db"]);
         // A call that adds SQL to the macro's statement is coarse too, beside the macro's own fact.
-        assert!(got["m_appended"].contains(&"db".to_string()), "{got:?}");
-        // A macro that isn't a query is no database use.
-        want("m_not_a_query", &[]);
+        // (Not expanded, the added call has no symbol at all: nothing to read, and the macro's fact stands.)
+        if expanding {
+            assert!(got["m_appended"].contains(&"db".to_string()), "{got:?}");
+        } else {
+            assert!(got["m_appended"].contains(&"db.read(a)".to_string()), "{got:?}");
+        }
+        want("m_unchecked", &["db.write(a)"]);
+        want("m_scalar_unchecked", &["db.read(b)"]);
+        want("m_as_unchecked", &["db.write(c.a)"]);
+        // A renamed import is coarse (the brief: a precise fact needs the written name to be the resolved one).
+        want("m_renamed", &["db"]);
+        // F1: `query` renamed `query_as` must not read the second literal as the query.
+        want("m_renamed_as", &["db"]);
+        want("m_file_as", &["db"]);
+        want("m_file_unchecked", &["db"]);
+        want("m_inside_macro", &["db"]);
+        // Deny by default: every client macro is a database use, but the ones that run nothing.
+        want("m_migrate", &["db"]);
+        want("m_params", &[]);
+        // A `macro_rules!` wrapper naming a client is coarse, expanded or not.
+        assert!(got["m_wrapper"].contains(&"db".to_string()), "{got:?}");
         // The coarse sites are named.
-        for f in MACRO_COARSE {
+        for f in MACRO_COARSE.iter().filter(|f| expanding || **f != "m_appended") {
             let line = code.lines().position(|l| l.contains(&format!("fn {f}("))).unwrap() + 1;
             assert!(
                 notes

@@ -47,6 +47,38 @@ pub struct Syntax {
     pub sql: Vec<SqlCall>,
     /// Where each [`SqlCall`] is, by its `at`.
     pub sql_at: std::collections::HashMap<Pos, usize>,
+    /// The `macro_rules!` defined here whose body names a SQL client's macro or path, by name.
+    pub wrappers: std::collections::HashSet<String>,
+}
+
+/// Whether a `macro_rules!` body names a SQL client: a client crate's path (`sqlx::…`), or a
+/// `query*!` macro. Over-reading only makes an invocation coarse.
+fn names_client(tokens: TokenStream) -> bool {
+    const CRATES: &[&str] = &[
+        "sqlx",
+        "sqlx_core",
+        "sqlx_macros",
+        "sqlx_postgres",
+        "sqlx_sqlite",
+        "sqlx_mysql",
+        "postgres",
+        "tokio_postgres",
+        "deadpool_postgres",
+        "rusqlite",
+        "diesel",
+        "sea_orm",
+    ];
+    let toks: Vec<TokenTree> = tokens.into_iter().collect();
+    toks.iter().enumerate().any(|(i, t)| match t {
+        TokenTree::Group(g) => names_client(g.stream()),
+        TokenTree::Ident(id) => {
+            let n = id.to_string();
+            let punct = |j: usize, c: char| matches!(toks.get(j), Some(TokenTree::Punct(p)) if p.as_char() == c);
+            (CRATES.contains(&n.as_str()) && punct(i + 1, ':') && punct(i + 2, ':'))
+                || (n.starts_with("query") && punct(i + 1, '!'))
+        }
+        _ => false,
+    })
 }
 
 /// A call (`query("…")`, `conn.execute("…", p)`, `query!("…")`), as far as SQL goes.
@@ -57,6 +89,9 @@ pub struct SqlCall {
     /// The argument that holds the SQL (the first; the second of `Statement::from_string`), when
     /// it is a string literal.
     pub literal: Option<String>,
+    /// For a macro: the name as written (the last path segment), which a rename can make differ
+    /// from the macro the index resolved.
+    pub macro_name: Option<String>,
     /// For a method call: where each call of its receiver chain is named, the first call first
     /// (`query("…").bind(x).execute(&pool)`: `query` then `bind` for `execute`). Empty when the
     /// receiver isn't a call.
@@ -507,6 +542,7 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
         self.out.sql.push(SqlCall {
             at,
             literal: m.args.iter().nth(sql_arg(&method)).and_then(str_lit),
+            macro_name: None,
             chain: self.chain_of(&m.receiver),
         });
         if matches!(method.as_str(), "commit" | "rollback") {
@@ -525,6 +561,7 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
                 self.out.sql.push(SqlCall {
                     at: self.pos(last.ident.span().start()),
                     literal: c.args.iter().nth(sql_arg(&name)).and_then(str_lit),
+                    macro_name: None,
                     chain: Vec::new(),
                 });
                 if name == "drop" && c.args.len() == 1 {
@@ -566,11 +603,21 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
         self.stmt_end.pop();
     }
 
+    fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
+        if let (Some(id), true) = (&m.ident, m.mac.path.is_ident("macro_rules")) {
+            if names_client(m.mac.tokens.clone()) {
+                self.out.wrappers.insert(id.to_string());
+            }
+        }
+        visit::visit_item_macro(self, m);
+    }
+
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         if let Some(last) = m.path.segments.last() {
             self.out.sql.push(SqlCall {
                 at: self.pos(last.ident.span().start()),
                 literal: macro_lit(m),
+                macro_name: Some(last.ident.to_string()),
                 chain: Vec::new(),
             });
         }

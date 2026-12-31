@@ -193,6 +193,11 @@ since a partial list forbids the rest:
 allows only that column. `db.read` and `db.write` without a table allow reads and writes of any
 table the code names, and `db` any access.
 
+A SQL client's query macro (`sqlx::query!` and its relatives) counts as a call by the same rule, and
+any other macro of a client is `db`. Effects inside a `macro_rules!` body, or in code a binding
+can't see (`cfg(not(rust_analyzer))`), aren't seen, except that a `macro_rules!` whose body names a
+client makes each invocation `db`.
+
 With a binding, a call whose SQL names the tables is held to the list by table; one whose tables
 the binding can't tell (SQL built at runtime, a query builder, SQL outside the accepted subset)
 could touch any table, read and write. It is allowed only by a bare `db`, or by a list holding

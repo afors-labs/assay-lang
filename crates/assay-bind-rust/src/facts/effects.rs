@@ -87,6 +87,7 @@ const RULES: &[Rule] = &[
     r("sqlx_postgres::", &[], &["db"]),
     r("sqlx_sqlite::", &[], &["db"]),
     r("sqlx_mysql::", &[], &["db"]),
+    r("sqlx_macros::", &[], &["db"]),
     r("tokio_postgres::", &[], &["db"]),
     r("deadpool_postgres::", &[], &["db"]),
     r("sea_orm::", &[], &["db"]),
