@@ -403,11 +403,13 @@ fn quiet_panics() {
         std::panic::set_hook(Box::new(move |info| {
             REAL_PANICS.with(|c| c.set(c.get() + 1));
             if crate::world::cutting() {
-                // A panic while assay's cut-short unwind is in flight is a second one (a
-                // destructor, say), and it aborts the process: say why, since nothing else will.
+                // A panic while assay's cut-short marker is outstanding is either a second panic
+                // in a destructor during the unwind (the process aborts) or the subject having
+                // caught the marker and panicked later (the case fails as caught): say both.
                 eprintln!(
-                    "assay: a panic during assay's cut-short unwind of a synchronous call (in a destructor, \
-say): the process will abort and the case can't be reported (see §8.6 of the Rust binding)"
+                    "assay: a panic while assay's cut-short marker is outstanding: in a destructor during the \
+unwind the process aborts and the case can't be reported (see §8.6 of the Rust binding); otherwise the subject \
+caught the marker, and the case fails as caught"
                 );
                 prev(info);
             } else if !QUIET.with(|q| q.get()) {
@@ -476,7 +478,7 @@ fn run_case<B: FnMut(&mut Case) -> Result<(), Stop>>(
     }
     let mut why = None;
     let result = match r {
-        Ok(Ok(())) if swallowed => Err(crate::world::World::caught_marker()),
+        Ok(_) if swallowed => Err(crate::world::World::caught_marker()),
         Ok(r) => r,
         // A synchronous fake called outside `World::run` (a `then` check, a `where`
         // condition) was cut short: the check has no result, or the world stopped on
@@ -495,11 +497,14 @@ was cut short by a timeout or a crash, so the check has no result"
         Err(_) if swallowed => Err(crate::world::World::caught_marker()),
         // Only a panic can poison a lock here, and a real one fails the case on its own.
         // After a cut-short, a poisoned lock is that unwind's doing, not the subject's.
-        // That holds only if no other real panic happened in the case (one that did may have poisoned it): the hook saw the PoisonError panic itself, once.
-        Err(p) if cut && real_panics <= 1 && panic_text(&p).is_some_and(|m| m.contains("PoisonError")) => {
+        // That holds only if no other real panic happened in the case (one that did may have
+        // poisoned it): the hook saw the PoisonError panic itself, once. Exactly once: none
+        // means someone replaced the hook, so nothing was counted and the mask can't be trusted.
+        Err(p) if cut && real_panics == 1 && panic_text(&p).is_some_and(|m| m.contains("PoisonError")) => {
             why = Some(
                 "a lock was poisoned by assay's cut-short of a synchronous call (a timeout or crash unwinds the \
-action, which a real cancellation or restart doesn't); the component isn't rebuilt on restart yet"
+action, which a real cancellation or restart doesn't, or by a panic on a thread the subject spawned, \
+which assay can't count); the component isn't rebuilt on restart yet"
                     .to_string(),
             );
             Err(Stop::Inconclusive)

@@ -597,6 +597,8 @@ case ran out of choices there; the process will abort (see §8.6 of the Rust bin
             Err(p) if p.is::<CutShort>() => {
                 self.0.unwinding.set(false);
                 CUTTING.with(|c| c.set(false));
+                // The cut was a timeout of the destructor's own call: nothing waits on it.
+                self.0.hung.set(false);
             }
             Err(p) => resume_unwind(p),
         }
@@ -618,6 +620,11 @@ case ran out of choices there; the process will abort (see §8.6 of the Rust bin
             }
             if let Polled::Ready(v) = p {
                 self.drop_action(action);
+                // A destructor's call may have been the crash point: the action's value stands,
+                // but the process is down.
+                if self.0.crashed.get() {
+                    self.restart()?;
+                }
                 return Ok(Some(v));
             }
             let cut = matches!(p, Polled::Cut);
@@ -654,6 +661,7 @@ case ran out of choices there; the process will abort (see §8.6 of the Rust bin
 
     fn restart(&self) -> Result<(), Stop> {
         self.0.crashed.set(false);
+        self.0.hung.set(false);
         self.0.crash_at.set(0);
         self.step("restart".into());
         self.idle()

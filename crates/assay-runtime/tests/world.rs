@@ -713,7 +713,7 @@ fn a_panicking_destructor_during_the_unwind_is_explained() {
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "expected an abort: {err}");
-    assert!(err.contains("a panic during assay's cut-short unwind"), "{err}");
+    assert!(err.contains("a panic while assay's cut-short marker is outstanding"), "{err}");
 }
 
 // ---------------------------------------------------------------- second fix round (N1-N6)
@@ -876,4 +876,96 @@ fn the_inconclusive_reason_is_shown_on_a_holds_verdict_too() {
     assert_ne!(v.status, Status::Violated, "{v}");
     let r = v.reason.clone().unwrap_or_default();
     assert!(r.contains("poisoned by assay's cut-short"), "{v}");
+}
+
+#[test]
+fn a_swallowed_marker_followed_by_a_failing_check_is_caught_not_the_checks_verdict() {
+    // N2': the body returns `Err` (a failed `ensure`) after the subject swallowed the marker.
+    let v = one(&[2], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stamp(&w)));
+        ensure(r.is_ok(), || "the fallback value was wrong".to_string())
+    });
+    assert_eq!(v.status, Status::Violated, "{v}");
+    let m = v.counterexample.unwrap().message;
+    assert!(m.contains("subject caught assay's timeout unwind"), "{m}");
+}
+
+#[test]
+fn a_poisoned_lock_with_nothing_counted_by_the_hook_is_failed_not_inconclusive() {
+    // N9: someone replaced the panic hook, so the PoisonError panic isn't counted: fail closed.
+    const ENV: &str = "ASSAY_TEST_HOOK_REPLACED";
+    if std::env::var_os(ENV).is_some() {
+        let poison = |c: &mut Case| {
+            let w = c.world();
+            w.faults("Clock");
+            let lock = std::sync::Arc::new(std::sync::Mutex::new(0));
+            let l = lock.clone();
+            let w2 = w.clone();
+            let r = w.run(async move {
+                let _g = l.lock().unwrap();
+                stamp(&w2)
+            })?;
+            ensure(r.is_none(), || format!("{r:?}"))?;
+            drop(lock.lock().unwrap());
+            Ok(())
+        };
+        // First, a run with assay's hook installed: the mask applies (exactly one panic counted).
+        let v = one(&[2], poison);
+        assert_eq!(v.status, Status::Vacuous, "{v}");
+        let reason = v.reason.clone().unwrap_or_default();
+        assert!(reason.contains("thread the subject spawned"), "{v} / {reason}");
+        // Now replace the hook: the count stays at 0 and the case must fail.
+        std::panic::set_hook(Box::new(|_| {}));
+        let v = one(&[2], poison);
+        assert_eq!(v.status, Status::Violated, "{v}");
+        return;
+    }
+    let (ok, err) = rerun("a_poisoned_lock_with_nothing_counted_by_the_hook_is_failed_not_inconclusive", ENV);
+    assert!(ok, "the child failed: {err}");
+}
+
+#[test]
+fn a_hung_flag_does_not_outlive_a_crash_in_the_destructor_of_a_timed_out_call() {
+    // N8 case 1: a sync timeout; the guard's call during the unwind is the crash point.
+    let v = one(&[2, 2, 0, 0], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        w.crash()?;
+        let r = w.run(async {
+            let _lease = Lease(&w);
+            stamp(&w)
+        })?;
+        ensure(r.is_none(), || format!("{r:?}"))?;
+        let again = w.run(async {
+            assay_runtime::world::yield_now().await;
+            3
+        })?;
+        ensure(again == Some(3), || format!("a stale timeout cancelled the next action: {again:?}"))
+    });
+    assert_eq!(v.status, Status::Holds, "{v}");
+}
+
+#[test]
+fn a_destructor_timing_out_while_an_async_timeout_drops_the_action_leaves_no_stale_hang() {
+    // N8 case 2 / N4: the action's async call times out (2, its response 0), and `drop_action` drops a live guard
+    // whose own synchronous call times out too: that cut is caught there, with no `hung` left.
+    let v = one(&[2, 0, 2], |c| {
+        let w = c.world();
+        w.faults("Payments");
+        w.faults("Clock");
+        let pay = FakePayments(w.clone());
+        let r = w.run(async {
+            let _lease = Lease(&w);
+            pay.charge(1, "k").await
+        })?;
+        ensure(r.is_none(), || format!("{r:?}"))?;
+        let again = w.run(async {
+            assay_runtime::world::yield_now().await;
+            3
+        })?;
+        ensure(again == Some(3), || format!("a stale timeout cancelled the next action: {again:?}"))
+    });
+    assert_eq!(v.status, Status::Holds, "{v}");
 }
