@@ -128,6 +128,67 @@ fn delivery_through_an_external() {
     assert!(st.contains("pub fn new(receivers: TReceivers) -> Self"), "{st}");
 }
 
+/// A synchronous external is faked like an async one, so its laws are checked, not ignored; and
+/// delivery through a synchronous `to: X.op` runs against that fake.
+#[test]
+fn synchronous_externals_are_faked() {
+    let m = source(
+        "hooks.assay",
+        "package examples::hooks\n\
+         external Receivers { fn receive(key: id, body: string) -> Result<(), Refused> }\n\
+         enum Refused { Full }\n\
+         interface Hooks @delivery(at_least_once, send: deliver, to: Receivers.receive) {\n\
+         \x20   async fn deliver(key: id, body: string, to: id) @cancel_safe\n\
+         }\n\
+         component Queue {\n\
+         \x20   provides Hooks\n\
+         \x20   uses Receivers\n\
+         }\n"
+        .into(),
+    );
+    let e = emit(&m, &opts("hooks"));
+    assert!(e.unchecked.is_empty(), "{:?}", e.unchecked);
+    assert!(!e.code.contains("#[ignore"), "{}", e.code);
+    for t in ["Hooks_delivery", "Hooks_deliver_cancel_safe"] {
+        assert!(e.tests.iter().any(|n| n == t), "{t}: {:?}", e.unchecked);
+    }
+    // The fake is a plain `fn`, through the synchronous call, and the world records it.
+    assert!(e.code.contains("fn receive(&self, key: &str, body: &str) -> Result<(), Refused> {"), "{}", e.code);
+    assert!(!e.code.contains("async fn receive"), "{}", e.code);
+    assert!(e.code.contains(".call_sync(") && e.code.contains("\"Receivers.receive\""), "{}", e.code);
+    assert!(e.code.contains("assay_runtime::delivery::check_to("), "{}", e.code);
+    // The stub's signature is the fake's.
+    let st = stubs(&m, &opts("hooks"));
+    assert!(st.contains("fn receive(&self, key: &str, body: &str) -> Result<(), Refused>;"), "{st}");
+    assert!(!st.contains("async fn receive"), "{st}");
+}
+
+/// The stateful law over a synchronous external the shop's `charge` would be: no `unchecked`.
+#[test]
+fn a_synchronous_external_keeps_stateful_laws_checked() {
+    let m = source(
+        "pay.assay",
+        "package examples::pay\n\
+         enum PayError { Declined }\n\
+         external Payments { fn charge(amount: i64, key: string) -> Result<id, PayError> }\n\
+         interface Checkout { async fn place(amount: i64, key: string) -> Result<id, PayError> }\n\
+         component Shop {\n\
+         \x20   provides Checkout\n\
+         \x20   uses Payments\n\
+         }\n\
+         laws for s: Shop, amount: i64, key: string under faults(Payments) {\n\
+         \x20   once: s.place(amount, key) is Err(Declined)\n\
+         \x20       given Payments.charge = Err(Declined)\n\
+         }\n"
+        .into(),
+    );
+    let e = emit(&m, &opts("pay"));
+    assert!(e.unchecked.is_empty(), "{:?}", e.unchecked);
+    assert!(e.tests.iter().any(|n| n == "once"), "{:?}", e.tests);
+    assert!(e.code.contains("fn charge(&self, amount: i64, key: &str)"), "{}", e.code);
+    assert!(e.code.contains(".call_sync("), "{}", e.code);
+}
+
 /// The shop's stateful checks: run in a world, with fakes for its externals, its machine and
 /// invariants, and the laws' `where` over the store conditioning the starting state.
 #[test]
@@ -422,4 +483,33 @@ fn planned_code_makes_its_checks_wait() {
     assert_eq!(e.tests.len() + e.planned.len() + e.unchecked.len(), m.checks.len());
     let none = emit(&m, &opts("pricing"));
     assert!(none.planned.is_empty());
+}
+
+/// A `then` check that calls a synchronous component operation runs it outside `World::run`: the
+/// emitted test still reaches the crate's own mapping of a cut-short call (inconclusive, not a panic).
+#[test]
+fn a_then_check_calling_a_synchronous_operation_is_emitted_outside_run() {
+    let m = source(
+        "ledger.assay",
+        "package examples::ledger\n\
+         enum BankError { Declined }\n\
+         external Bank { fn debit(amount: i64, key: string) -> Result<id, BankError> }\n\
+         interface Billing {\n\
+         \x20   async fn bill(amount: i64, key: string) -> Result<id, BankError>\n\
+         \x20   fn billed(key: string) -> i64\n\
+         }\n\
+         component Biller { provides Billing\n    uses Bank }\n\
+         laws for b: Biller, amount: i64 @range(1..=50), key: string under faults(Bank) {\n\
+         \x20   counted: b.bill(amount, key) then b.billed(key) <= 1\n\
+         }\n"
+        .into(),
+    );
+    let e = emit(&m, &opts("ledger"));
+    assert!(e.unchecked.is_empty(), "{:?}", e.unchecked);
+    assert!(e.tests.iter().any(|t| t == "counted"), "{:?}", e.unchecked);
+    // The check's call comes after the action's `w.run(..)` has ended, so the runtime's own
+    // mapping of a cut-short call (tested in assay-runtime's `world.rs`) is what handles it.
+    let run_end = e.code.find("})?;\n        if let Some(__r) = __acted").expect("the run's end");
+    let call = e.code.find("b.billed(&key)").expect("the check's call");
+    assert!(call > run_end, "{}", e.code);
 }
