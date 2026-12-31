@@ -136,15 +136,23 @@ effect names the tables (reference §5.1):
   a backslash, `\r` and other control characters, `E'`/`N'`/`X'`/`U&` prefixes, non-ASCII outside strings and
   comments, `WITH`, `MERGE`, `REPLACE`, `UNION`/`INTERSECT`/`EXCEPT`, `USING`, `INTO` outside `INSERT INTO`,
   `RETURNING`, `ON CONFLICT`, `EXECUTE`, `PREPARE`, `COPY`, `TABLE`, DDL, `STRAIGHT_JOIN`, a modifier such as
-  `LOW_PRIORITY`, a clause word used as a column name, a subquery in `SET`, a schema-qualified name
+  `LOW_PRIORITY`, a number glued to a word (`1INTO`, `0x1F`), `/*! … */` and `/*M! … */` comments, `x IN name`
+  without parentheses, a clause word used as an alias or column name (`FROM a offset, b`), a subquery in `SET`, a schema-qualified name
   (`audit.orders`: schemas are not yet supported), a table list the scanner can't follow, more than one
   statement.
 - SQL **functions, procedures and triggers are out of scope**: `SELECT purge_orders() FROM a` is
   `db.read(a)`, and what the function's body does isn't seen.
 - The calls chained on that statement (`.bind(x)`, `.execute(&pool)`, `.fetch_all(&pool)`) add
   nothing, and neither does a string given to `bind…` (a value, not SQL). That holds only when the first
-  call of the chain is a statement call of a SQL client whose literal was read, and every call of the chain is
-  a SQL client's: `connect("postgres://…")?.execute(&sql)` and `self.conn("…").execute(&sql)` are `db`.
+  call of the chain is a builder (a free `query(…)`, or `prepare`) whose literal was read, every call after it
+  is a method of a statement type (`Query`, `QueryAs`, `Map`, `Statement`, `SqlQuery`, …) on a short allow-list
+  (`bind`, `map`, `try_map`, `persistent`, then one executor such as `execute` or `fetch_*`, then `get`/`try_get`
+  on a row). `connect("postgres://…")?.execute(&sql)`, `self.conn("…").execute(&sql)`,
+  `query_row("…", …)?.execute(&sql)`, and any call that can add SQL (`sql`, `push`, `into_boxed`, `bind_raw`)
+  are `db`. A closure passed to a call is ordinary code: its own calls give their own facts.
+- Effects inside `macro_rules!` bodies and `cfg(not(rust_analyzer))` code aren't seen.
+- A trait method called through a generic bound (`fn run<E: Executor>(e: E)`) resolves to the trait, so the
+  impl's own SQL isn't seen.
 - Calls that only open or close (`begin`, `commit`, `rollback`, `connect`, `acquire`, `close`, `open`, …)
   and have no SQL are `db.connect`: not a table, allowed by any `effects` entry for `db`.
 - **Anything else stays `db`, any table, and fails closed:** SQL built at runtime (`format!`,

@@ -735,7 +735,6 @@ pub fn scan(sql: &str) -> Option<Vec<Access>> {
     if s.out.is_empty() {
         return None;
     }
-    // A write to `t.a` and to `t` as a whole: the whole table is the fact.
     s.out.sort();
     s.out.dedup();
     Some(s.out)

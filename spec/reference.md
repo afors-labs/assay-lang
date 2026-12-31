@@ -208,7 +208,7 @@ of a known driver call. The subset is one statement (a single closing `;` is all
 double-quoted names, single-quoted strings (`''` escapes), `--` and `/* */` comments, and the
 parameters `?`, `$n` and `:name`. Everything else is unreadable and counts as **any table**: other
 statements, `WITH`, `MERGE`, `UNION`, `USING`, `RETURNING`, `ON CONFLICT`, `[…]`, backticks, `$tag$`
-strings, backslashes, `E'…'`-style prefixes, non-ASCII outside strings and comments, a subquery in
+strings, backslashes, `E'…'`-style prefixes, numbers glued to a word, `/*! */` and `/*M! */` comments, `x IN name`, non-ASCII outside strings and comments, a subquery in
 `SET`, more than one statement. So a project with complex SQL gets a false alarm, never a silent
 pass; the subset grows only with tests.
 

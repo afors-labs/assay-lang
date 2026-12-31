@@ -17,11 +17,20 @@ impl Query {
     pub fn bind<T>(self, _v: T) -> Query { self }
     pub fn execute(self, _p: &Pool) {}
     pub fn fetch_all(self, _p: &Pool) {}
+    pub fn fetch_one(self, _p: &Pool) -> Row { Row }
+    pub fn sql(self, _more: &str) -> Query { self }
+    pub fn into_boxed(self) -> Query { self }
+}
+pub struct Row;
+impl Row {
+    pub fn get(&self, _i: usize) -> i32 { 0 }
+    pub fn sql(&self, _s: &str) {}
 }
 impl Pool {
     pub fn begin(&self) -> Tx { Tx }
     pub fn execute_batch(&self, _sql: &str) {}
     pub fn execute(&self, _sql: &str) {}
+    pub fn query_row<T>(&self, _sql: &str, _f: impl Fn(&Row) -> T) -> T { _f(&Row) }
     pub fn exec2(&self, _a: &str, _b: &str) {}
 }
 impl Tx { pub fn commit(self) {} }
@@ -93,7 +102,11 @@ fn effects_of(code: &str) -> Option<Read> {
         return None;
     }
     // Under the target directory, never in `/tmp` or the source tree.
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("assay-db-tables-{}", std::process::id()));
+    let dir =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("assay-db-tables-{}-{}", std::process::id(), {
+            static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        }));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("sqlx/src")).unwrap();
     std::fs::create_dir_all(dir.join("app/src")).unwrap();
@@ -188,4 +201,42 @@ fn sql_in_literals_gives_table_level_effects() {
     let coarse: Vec<usize> =
         COARSE.iter().map(|f| CODE.lines().position(|l| l.contains(&format!("fn {f}("))).unwrap() + 1).collect();
     assert!(notes.iter().all(|n| coarse.iter().any(|l| n.starts_with(&format!("src/lib.rs:{l}:")))), "{notes:?}");
+}
+
+const CHAINS: &str = r##"
+use sqlx::{query, Pool, Row};
+
+pub fn bound_executor(p: &Pool) { query("UPDATE t SET a = 1").bind(1).bind(2).execute(p); }
+pub fn row_read(p: &Pool) -> i32 { query("SELECT 1 FROM a").fetch_one(p).get(0) }
+pub fn p1_sql_appended(p: &Pool) { query("UPDATE t SET a = 1").into_boxed().sql(", b = 2").execute(p); }
+pub fn p1_tail(p: &Pool, tail: &str) { query("SELECT 1 FROM a WHERE x = ").sql(tail).execute(p); }
+pub fn p6_query_row(p: &Pool, other: &Pool, sql: &str) { p.query_row("SELECT 1 FROM a", |_| other).execute(sql); }
+pub fn p6_after_executor(p: &Pool, sql: &str) { query("SELECT 1 FROM a").fetch_one(p).get(0); query("SELECT 1 FROM a").fetch_one(p).sql(sql); }
+pub fn closure_is_scanned(p: &Pool, q: &Pool) { p.query_row("SELECT 1 FROM a", |_| q.execute("DELETE FROM b")); }
+"##;
+
+#[test]
+fn chained_calls_are_silent_only_when_they_add_no_sql() {
+    let Some((got, notes)) = effects_of(CHAINS) else { return };
+    let want = |f: &str, e: &[&str]| {
+        assert_eq!(
+            got.get(f).map(|v| v.as_slice()),
+            Some(&e.iter().map(|s| s.to_string()).collect::<Vec<_>>()[..]),
+            "{f}: {got:?}"
+        )
+    };
+    want("bound_executor", &["db.write(t.a)"]);
+    want("row_read", &["db.read(a)"]);
+    // P1: a chained call that adds SQL is coarse, whatever the head scanned to.
+    want("p1_sql_appended", &["db", "db.write(t.a)"]);
+    want("p1_tail", &["db", "db.read(a)"]);
+    // P6: the head isn't a statement builder, or a later call is on what an executor returned.
+    want("p6_query_row", &["db", "db.read(a)"]);
+    want("p6_after_executor", &["db", "db.read(a)"]);
+    // A closure's own calls give their own facts.
+    want("closure_is_scanned", &["db.read(a)", "db.write(b)"]);
+    for f in ["p1_sql_appended", "p1_tail", "p6_query_row", "p6_after_executor"] {
+        let line = CHAINS.lines().position(|l| l.contains(&format!("fn {f}("))).unwrap() + 1;
+        assert!(notes.iter().any(|n| n.starts_with(&format!("src/lib.rs:{line}:"))), "{f}: {notes:?}");
+    }
 }
