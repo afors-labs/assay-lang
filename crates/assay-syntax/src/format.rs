@@ -1209,7 +1209,7 @@ mod tests {
             }
         }
         let mut files = Vec::new();
-        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"), &mut files);
+        walk(&std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo")).join("../../examples"), &mut files);
         assert!(!files.is_empty());
         for f in files {
             let src = std::fs::read_to_string(&f).unwrap();

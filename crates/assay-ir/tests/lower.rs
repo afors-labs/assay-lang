@@ -25,7 +25,7 @@ fn check<'m>(m: &'m Module, name: &str) -> &'m Check {
 
 #[test]
 fn snapshots() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots");
+    let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("run under cargo")).join("tests/snapshots");
     for (name, src) in EXAMPLES {
         let got = print::text(&module(src));
         let path = dir.join(format!("{name}.txt"));

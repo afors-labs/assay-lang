@@ -197,7 +197,7 @@ fn store_lists_declared_tables() {
 fn projects_follow_assay_toml() {
     use assay_check::project::Key;
     use assay_ide::Workspace;
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let root = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo")).join("../..").canonicalize().unwrap();
     let mut ws = Workspace::new();
     // An example belongs to the examples project.
     let ex = root.join("examples/shop/checkout.assay");

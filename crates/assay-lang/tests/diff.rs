@@ -80,7 +80,7 @@ fn class(doc: &Value, entry: &str) -> String {
 }
 
 fn golden(name: &str, doc: &Value) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(name);
+    let path = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo")).join("tests/golden").join(name);
     let text = serde_json::to_string_pretty(doc).unwrap() + "\n";
     if std::env::var_os("ASSAY_UPDATE_GOLDEN").is_some() {
         std::fs::write(&path, &text).unwrap();

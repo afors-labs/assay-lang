@@ -14,7 +14,7 @@ expect() { # name want_code want_text -- command
   fi
   echo "ok: $name"
 }
-copy() { mkdir -p "$1"; (cd "$here" && tar --exclude=target --exclude=node_modules --exclude=.git --exclude=.claude -cf - .) | tar -xf - -C "$1"; }
+copy() { mkdir -p "$1"; (cd "${2:-$here}" && tar --exclude=target --exclude=node_modules --exclude=.git --exclude=.claude -cf - .) | tar -xmf - -C "$1"; }  # -m: fresh mtimes, so cargo never takes a deleted copy's build for current
 
 copy "$tmp/badfmt"
 printf 'fn   zz( ){ }\n' >> "$tmp/badfmt/crates/assay-syntax/src/lib.rs"
@@ -35,6 +35,19 @@ done
 printf '#!/bin/sh\ncat >/dev/null\nexit 1\n' > "$tmp/fake-scanner"; chmod +x "$tmp/fake-scanner"
 
 if [ "${1:-}" = "--full" ]; then
+  # Stale test binaries: a copy's tests bake its path in with env!("CARGO_MANIFEST_DIR"); a later copy
+  # at another path must not reuse that binary. Two copies share a target dir, the first is deleted.
+  stale_tgt="$tmp/stale-target"   # tiny crate: RAM is fine
+  mkcrate() { mkdir -p "$1/src"; printf '[package]\nname = "stale"\nversion = "0.0.0"\nedition = "2021"\n[workspace]\n' > "$1/Cargo.toml"
+    printf '#[test]\nfn manifest_dir_exists() { assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml").exists()); }\n' > "$1/src/lib.rs"; }
+  mkcrate "$tmp/stale-a"
+  CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" CARGO_TARGET_DIR="$stale_tgt" cargo test --offline -q --manifest-path "$tmp/stale-a/Cargo.toml" >/dev/null 2>&1 \
+    || { echo "SELFTEST FAIL: stale-binary fixture does not build"; exit 1; }
+  sleep 1   # the copy's files must be older than the build, as in a real checkout
+  copy "$tmp/stale-b" "$tmp/stale-a"
+  rm -rf "$tmp/stale-a"
+  expect "a copy at a new path never runs a deleted copy's test binary" 0 "test result: ok" -- \
+    env CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$stale_tgt" cargo test --offline --manifest-path "$tmp/stale-b/Cargo.toml"
   copy "$tmp/badcheck"
   # Parses and formats cleanly (the test step walks examples/), but `assay check` rejects the duplicate name.
   printf 'package zz\n\ncomponent A {}\ncomponent A {}\n' > "$tmp/badcheck/examples/zz-bad.assay"

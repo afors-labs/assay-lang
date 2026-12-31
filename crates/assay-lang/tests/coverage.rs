@@ -143,7 +143,7 @@ fn a_coverage_min_out_of_range_is_a_manifest_error() {
 /// The example crates are fully covered or reached: the gate they would set is 100.
 #[test]
 fn the_examples_pass_a_full_gate() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo")).join("../..");
     for spec in ["examples/shop/checkout.assay", "examples/pricing/options.assay"] {
         let o = assay(&root, &["coverage", spec, "--min", "100"]);
         assert!(o.status.success(), "{spec}: {}", text(&o));
@@ -154,7 +154,7 @@ fn the_examples_pass_a_full_gate() {
 /// `only_via` in the shop example is checked against its code: held, not unchecked.
 #[test]
 fn only_via_in_the_shop_example_holds() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("run under cargo")).join("../..");
     let o = assay(&root, &["rules", "examples/shop/checkout.assay"]);
     assert!(o.status.success(), "{}", text(&o));
     let out = text(&o);

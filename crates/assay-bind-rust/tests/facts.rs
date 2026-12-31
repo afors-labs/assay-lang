@@ -9,7 +9,7 @@ use assay_facts::rules::{read, Status};
 use std::path::{Path, PathBuf};
 
 fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("run under cargo")).join("../..")
 }
 
 fn have_rust_analyzer() -> bool {
