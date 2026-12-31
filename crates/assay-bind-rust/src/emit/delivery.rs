@@ -132,12 +132,6 @@ impl<'a> Em<'a> {
                     .iter()
                     .find(|o| o.name == op)
                     .ok_or_else(|| format!("`{}` has no operation `{op}`", short(ext)))?;
-                if !eo.is_async {
-                    return unsupported(format!(
-                        "`{}.{op}` isn't async: only async externals are faked yet",
-                        short(ext)
-                    ));
-                }
                 let mut sides = (Vec::new(), Vec::new());
                 for q in &eo.params {
                     let i = so.params.iter().position(|p| p.name == q.name).ok_or_else(|| {

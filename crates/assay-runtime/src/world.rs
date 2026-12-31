@@ -26,6 +26,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
@@ -126,6 +127,8 @@ struct Inner {
     effects: Cell<u32>,
     crashed: Cell<bool>,
     hung: Cell<bool>,
+    /// Set when a synchronous call raised the cut-short marker; cleared when the world catches it.
+    unwinding: Cell<bool>,
     error: RefCell<Option<Stop>>,
     invariants: RefCell<Vec<Invariant>>,
     machines: RefCell<Vec<Machine>>,
@@ -144,6 +147,23 @@ const MAX_ROUNDS: u32 = 64;
 /// Steps kept for a report.
 const MAX_STEPS: usize = 40;
 
+/// The payload a synchronous call unwinds with when its action is cut short (a timeout, a
+/// crash, a stopped case). Private: only [`World::run`] and `concurrently` catch it, and every
+/// other panic is re-raised unchanged.
+struct CutShort;
+
+/// What polling an action under the world gave.
+enum Polled<T> {
+    Ready(T),
+    Pending,
+    /// A synchronous call cut the action short: it is dropped, never polled again.
+    Cut,
+}
+
+const CAUGHT: &str = "the subject caught assay's timeout unwind: a synchronous call that times out, or \
+meets a crash, unwinds with a private panic payload; don't catch it (`catch_unwind`, a thread pool or \
+`spawn_blocking` that turns a panic into an error) around calls to externals";
+
 impl World {
     pub(crate) fn new(src: Rc<RefCell<Source>>) -> World {
         World(Rc::new(Inner {
@@ -157,6 +177,7 @@ impl World {
             effects: Cell::new(0),
             crashed: Cell::new(false),
             hung: Cell::new(false),
+            unwinding: Cell::new(false),
             error: RefCell::new(None),
             invariants: RefCell::new(Vec::new()),
             machines: RefCell::new(Vec::new()),
@@ -367,22 +388,19 @@ impl World {
         Checkpoint(self).await;
     }
 
-    /// A call to an external's operation `op` (`"Payments.charge"`). `ok` and `err` generate
-    /// the two kinds of response; `record` builds the recorded call from its response. A
-    /// call that times out took effect: it is recorded with the response that never
-    /// arrived.
-    pub async fn call<Q, T>(
+    /// The part of a call both kinds share: draws the outcome and the response, records the call
+    /// and its effect. `None` if the case ran out of choices. The flag is whether it timed out.
+    fn decide<Q, T>(
         &self,
         op: &'static str,
         record: impl FnOnce(&T) -> Q,
         ok: impl FnOnce(&mut Source) -> Result<T, Overrun>,
         err: impl FnOnce(&mut Source) -> Result<T, Overrun>,
-    ) -> T
+    ) -> Option<(T, bool)>
     where
         Q: fmt::Debug + 'static,
         T: 'static,
     {
-        self.pause().await;
         let fixed = self.0.fixed.borrow().get(op).cloned();
         let external = op.split('.').next().unwrap_or(op);
         let faulty = self.0.faulty.borrow().iter().any(|f| f == external);
@@ -399,23 +417,94 @@ impl World {
                 None => self.draw(ok),
             },
             None => None,
-        };
-        let Some(value) = value else {
-            // Out of choices: the case stops here.
-            Checkpoint(self).await;
-            unreachable!("a halted world isn't polled again");
-        };
+        }?;
         let req = record(&value);
         let text = format!("{op} {req:?}");
         self.0.calls.borrow_mut().push(Recorded { op, req: Rc::new(req) });
         let timed_out = outcome == Some(2);
         self.effect(if timed_out { format!("{text}, timed out") } else { text });
+        Some((value, timed_out))
+    }
+
+    /// A call to an external's operation `op` (`"Payments.charge"`). `ok` and `err` generate
+    /// the two kinds of response; `record` builds the recorded call from its response. A
+    /// call that times out took effect: it is recorded with the response that never
+    /// arrived.
+    pub async fn call<Q, T>(
+        &self,
+        op: &'static str,
+        record: impl FnOnce(&T) -> Q,
+        ok: impl FnOnce(&mut Source) -> Result<T, Overrun>,
+        err: impl FnOnce(&mut Source) -> Result<T, Overrun>,
+    ) -> T
+    where
+        Q: fmt::Debug + 'static,
+        T: 'static,
+    {
+        self.pause().await;
+        let Some((value, timed_out)) = self.decide(op, record, ok, err) else {
+            // Out of choices: the case stops here.
+            Checkpoint(self).await;
+            unreachable!("a halted world isn't polled again");
+        };
         Checkpoint(self).await;
         if timed_out {
             self.0.hung.set(true);
             std::future::pending::<()>().await;
         }
         value
+    }
+
+    /// [`World::call`] for an operation that isn't `async`: the same choices, the same
+    /// recording. With no await to stop at, a timeout or a crash cuts the action short by
+    /// unwinding (see [`CutShort`]); [`World::run`] and `concurrently` catch it. A synchronous
+    /// call is a crash point and a fault point, never a switch point: nothing else runs
+    /// during it.
+    pub fn call_sync<Q, T>(
+        &self,
+        op: &'static str,
+        record: impl FnOnce(&T) -> Q,
+        ok: impl FnOnce(&mut Source) -> Result<T, Overrun>,
+        err: impl FnOnce(&mut Source) -> Result<T, Overrun>,
+    ) -> T
+    where
+        Q: fmt::Debug + 'static,
+        T: 'static,
+    {
+        let Some((value, timed_out)) = self.decide(op, record, ok, err) else { self.cut_short() };
+        if timed_out {
+            self.0.hung.set(true);
+            self.cut_short();
+        }
+        if self.halted() {
+            // A crash after the call, or a broken invariant: the caller never sees the response.
+            self.cut_short();
+        }
+        value
+    }
+
+    fn cut_short(&self) -> ! {
+        self.0.unwinding.set(true);
+        resume_unwind(Box::new(CutShort))
+    }
+
+    /// Polls an action once. A [`CutShort`] unwind is caught; any other panic goes on. If the
+    /// subject swallowed the marker and the action carried on to its end, that is an error.
+    fn poll_guarded<T>(&self, f: impl FnOnce() -> Poll<T>) -> Polled<T> {
+        match catch_unwind(AssertUnwindSafe(f)) {
+            Ok(Poll::Ready(v)) => {
+                if self.0.unwinding.replace(false) {
+                    self.halt(fail(CAUGHT.to_string()));
+                }
+                Polled::Ready(v)
+            }
+            Ok(Poll::Pending) => Polled::Pending,
+            Err(p) if p.is::<CutShort>() => {
+                self.0.unwinding.set(false);
+                Polled::Cut
+            }
+            Err(p) => resume_unwind(p),
+        }
     }
 
     // ------------------------------------------------------------ running
@@ -427,13 +516,14 @@ impl World {
         let mut action = Box::pin(action);
         let mut cx = Context::from_waker(Waker::noop());
         for _ in 0..MAX_POLLS {
-            let p = action.as_mut().poll(&mut cx);
+            let p = self.poll_guarded(|| action.as_mut().poll(&mut cx));
             if let Some(e) = self.0.error.borrow_mut().take() {
                 return Err(e);
             }
-            if let Poll::Ready(v) = p {
+            if let Polled::Ready(v) = p {
                 return Ok(Some(v));
             }
+            let cut = matches!(p, Polled::Cut);
             if self.0.crashed.get() {
                 drop(action);
                 self.restart()?;
@@ -441,6 +531,10 @@ impl World {
             }
             if self.0.hung.replace(false) {
                 return Ok(None);
+            }
+            if cut {
+                // Only a stopped case unwinds without one of the above.
+                return Err(fail("an action was cut short with nothing to cut it".to_string()));
             }
         }
         Err(fail(format!("an action didn't finish in {MAX_POLLS} steps: it waits on something nothing completes")))
@@ -561,15 +655,20 @@ impl<T> Future for Concurrently<'_, T> {
             };
             let i = (0..me.tasks.len()).filter(|&i| me.tasks[i].is_some() && !me.hung[i]).nth(k).expect("a live task");
             let task = me.tasks[i].as_mut().expect("a live task");
-            match task.as_mut().poll(cx) {
-                Poll::Ready(v) => {
+            match me.w.poll_guarded(|| task.as_mut().poll(cx)) {
+                Polled::Ready(v) => {
                     me.out[i] = Some(v);
                     me.tasks[i] = None;
                 }
-                Poll::Pending => {
+                Polled::Pending => {
                     if me.w.0.hung.replace(false) {
                         me.hung[i] = true;
                     }
+                }
+                Polled::Cut => {
+                    // Its action is gone: a timeout leaves it with no result; a crash is handled by `run`.
+                    me.tasks[i] = None;
+                    me.w.0.hung.set(false);
                 }
             }
             if me.w.halted() {

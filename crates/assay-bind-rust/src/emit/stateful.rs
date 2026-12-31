@@ -211,9 +211,6 @@ impl<'a> Em<'a> {
         let mut out = String::new();
         let mut methods = Vec::new();
         for op in &ext.ops {
-            if !op.is_async {
-                return unsupported(format!("`{}` isn't async: only async externals are faked yet", op.name));
-            }
             let rec = call_type(&ext.name, &op.name);
             let ok_field = if op.params.iter().any(|p| p.name == "ok") { "__ok" } else { "ok" };
             let mut fields = Vec::new();
@@ -255,13 +252,15 @@ impl<'a> Em<'a> {
             };
             let draw = |body: &str| format!("|s: &mut Source| -> Result<{ret}, Overrun> {{ Ok({body}) }}");
             methods.push(format!(
-                "    {} {{\n        self.0\n            .call(\n                {:?},\n                |__r: &{ret}| {rec} {{ {}{}{ok_field}: {is_ok} }},\n                {},\n                {},\n            )\n            .await\n    }}",
+                "    {} {{\n        self.0\n            .{}(\n                {:?},\n                |__r: &{ret}| {rec} {{ {}{}{ok_field}: {is_ok} }},\n                {},\n                {},\n            ){}\n    }}",
                 sig(self.d, op),
+                if op.is_async { "call" } else { "call_sync" },
                 format!("{name}.{}", op.name),
                 init.join(", "),
                 if init.is_empty() { "" } else { ", " },
                 draw(&ok),
                 draw(&err),
+                if op.is_async { "\n            .await" } else { "" },
             ));
         }
         let _ = writeln!(

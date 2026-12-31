@@ -128,6 +128,67 @@ fn delivery_through_an_external() {
     assert!(st.contains("pub fn new(receivers: TReceivers) -> Self"), "{st}");
 }
 
+/// A synchronous external is faked like an async one, so its laws are checked, not ignored; and
+/// delivery through a synchronous `to: X.op` runs against that fake.
+#[test]
+fn synchronous_externals_are_faked() {
+    let m = source(
+        "hooks.assay",
+        "package examples::hooks\n\
+         external Receivers { fn receive(key: id, body: string) -> Result<(), Refused> }\n\
+         enum Refused { Full }\n\
+         interface Hooks @delivery(at_least_once, send: deliver, to: Receivers.receive) {\n\
+         \x20   async fn deliver(key: id, body: string, to: id) @cancel_safe\n\
+         }\n\
+         component Queue {\n\
+         \x20   provides Hooks\n\
+         \x20   uses Receivers\n\
+         }\n"
+        .into(),
+    );
+    let e = emit(&m, &opts("hooks"));
+    assert!(e.unchecked.is_empty(), "{:?}", e.unchecked);
+    assert!(!e.code.contains("#[ignore"), "{}", e.code);
+    for t in ["Hooks_delivery", "Hooks_deliver_cancel_safe"] {
+        assert!(e.tests.iter().any(|n| n == t), "{t}: {:?}", e.unchecked);
+    }
+    // The fake is a plain `fn`, through the synchronous call, and the world records it.
+    assert!(e.code.contains("fn receive(&self, key: &str, body: &str) -> Result<(), Refused> {"), "{}", e.code);
+    assert!(!e.code.contains("async fn receive"), "{}", e.code);
+    assert!(e.code.contains(".call_sync(") && e.code.contains("\"Receivers.receive\""), "{}", e.code);
+    assert!(e.code.contains("assay_runtime::delivery::check_to("), "{}", e.code);
+    // The stub's signature is the fake's.
+    let st = stubs(&m, &opts("hooks"));
+    assert!(st.contains("fn receive(&self, key: &str, body: &str) -> Result<(), Refused>;"), "{st}");
+    assert!(!st.contains("async fn receive"), "{st}");
+}
+
+/// The stateful law over a synchronous external the shop's `charge` would be: no `unchecked`.
+#[test]
+fn a_synchronous_external_keeps_stateful_laws_checked() {
+    let m = source(
+        "pay.assay",
+        "package examples::pay\n\
+         enum PayError { Declined }\n\
+         external Payments { fn charge(amount: i64, key: string) -> Result<id, PayError> }\n\
+         interface Checkout { async fn place(amount: i64, key: string) -> Result<id, PayError> }\n\
+         component Shop {\n\
+         \x20   provides Checkout\n\
+         \x20   uses Payments\n\
+         }\n\
+         laws for s: Shop, amount: i64, key: string under faults(Payments) {\n\
+         \x20   once: s.place(amount, key) is Err(Declined)\n\
+         \x20       given Payments.charge = Err(Declined)\n\
+         }\n"
+        .into(),
+    );
+    let e = emit(&m, &opts("pay"));
+    assert!(e.unchecked.is_empty(), "{:?}", e.unchecked);
+    assert!(e.tests.iter().any(|n| n == "once"), "{:?}", e.tests);
+    assert!(e.code.contains("fn charge(&self, amount: i64, key: &str)"), "{}", e.code);
+    assert!(e.code.contains(".call_sync("), "{}", e.code);
+}
+
 /// The shop's stateful checks: run in a world, with fakes for its externals, its machine and
 /// invariants, and the laws' `where` over the store conditioning the starting state.
 #[test]

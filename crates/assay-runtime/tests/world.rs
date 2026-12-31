@@ -390,3 +390,205 @@ fn machine_violation_does_not_trigger_crash_step() {
     let steps = cx.inputs.iter().find(|(k, _)| k == "steps").map(|(_, v)| v.as_str()).unwrap_or("");
     assert!(!steps.contains("crash"), "unexpected crash step after machine violation: {steps}");
 }
+
+// ---------------------------------------------------------------- synchronous externals
+
+/// A synchronous call of a fake `Clock.stamp`: `Ok(7)`, or `Err("down")` under a fault.
+fn stamp(w: &World) -> Result<i64, &'static str> {
+    w.call_sync(
+        "Clock.stamp",
+        |r: &Result<i64, &'static str>| StampCall { ok: r.is_ok() },
+        |_: &mut Source| -> Result<Result<i64, &'static str>, Overrun> { Ok(Ok(7)) },
+        |_: &mut Source| -> Result<Result<i64, &'static str>, Overrun> { Ok(Err("down")) },
+    )
+}
+
+#[derive(Clone, Debug)]
+struct StampCall {
+    ok: bool,
+}
+
+/// Runs `body` as one case that replays `choices`.
+fn one(choices: &[u64], body: impl Fn(&mut Case) -> Result<(), Stop>) -> Verdict {
+    let mut cfg = Config::gate("t", "sync", "rust");
+    cfg.cases = 1;
+    cfg.replay = Some(choices.to_vec());
+    check("sync", &cfg, body)
+}
+
+#[test]
+fn a_synchronous_call_returns_the_given_response() {
+    let v = one(&[], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        w.fix("Clock.stamp", || -> Result<i64, &'static str> { Ok(42) });
+        let r = w.run(async { stamp(&w) })?;
+        ensure(r == Some(Ok(42)), || format!("got {r:?}"))?;
+        ensure(w.calls::<StampCall>("Clock.stamp").len() == 1, || "the call wasn't recorded".into())
+    });
+    assert_eq!(v.status, Status::Holds, "{v}");
+}
+
+#[test]
+fn a_generated_response_is_ok_without_faults() {
+    let v = one(&[], |c| {
+        let w = c.world();
+        let r = w.run(async { stamp(&w) })?;
+        ensure(r == Some(Ok(7)), || format!("got {r:?}"))
+    });
+    assert_eq!(v.status, Status::Holds, "{v}");
+}
+
+#[test]
+fn under_faults_a_synchronous_call_returns_a_declared_err() {
+    let v = one(&[1], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        let r = w.run(async { stamp(&w) })?;
+        ensure(r == Some(Err("down")), || format!("got {r:?}"))?;
+        let calls = w.calls::<StampCall>("Clock.stamp");
+        ensure(calls.len() == 1 && !calls[0].ok, || format!("{calls:?}"))
+    });
+    assert_eq!(v.status, Status::Holds, "{v}");
+}
+
+#[test]
+fn under_faults_a_synchronous_call_can_time_out_and_cut_the_action_short() {
+    let v = one(&[2], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        let after = Cell::new(false);
+        let r = w.run(async {
+            let s = stamp(&w);
+            after.set(true);
+            s
+        })?;
+        ensure(r.is_none(), || format!("the action wasn't cut short: {r:?}"))?;
+        ensure(!after.get(), || "the caller heard back from a timed-out call".into())?;
+        // The call took effect: it is recorded.
+        ensure(w.calls::<StampCall>("Clock.stamp").len() == 1, || "the timed-out call wasn't recorded".into())?;
+        // The world goes on: the next action runs.
+        let again = w.run(async { 5 })?;
+        ensure(again == Some(5), || format!("{again:?}"))
+    });
+    assert_eq!(v.status, Status::Holds, "{v}");
+}
+
+#[test]
+fn a_timed_out_synchronous_call_inside_concurrently_drops_only_its_action() {
+    let v = one(&[2, 0], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        let rs = w.run(async {
+            w.concurrently(vec![
+                Box::pin(async {
+                    stamp(&w).ok();
+                    1
+                }),
+                Box::pin(async { 2 }),
+            ])
+            .await
+        })?;
+        ensure(rs.is_some(), || "the run was cut short".into())?;
+        let rs = rs.unwrap();
+        ensure(rs.iter().flatten().any(|v| *v == 2), || format!("{rs:?}"))?;
+        ensure(w.calls::<StampCall>("Clock.stamp").len() == 1, || "the call wasn't recorded".into())
+    });
+    assert_eq!(v.status, Status::Holds, "{v}");
+}
+
+#[test]
+fn under_crash_a_restart_follows_a_synchronous_call() {
+    let v = one(&[1], |c| {
+        let w = c.world();
+        w.crash()?; // the crash is after the first effect
+        let after = Cell::new(false);
+        let r = w.run(async {
+            let s = stamp(&w);
+            after.set(true);
+            s
+        })?;
+        ensure(r.is_none() && !after.get(), || format!("the crash didn't stop the action: {r:?}"))?;
+        ensure(w.calls::<StampCall>("Clock.stamp").len() == 1, || "the call wasn't recorded".into())?;
+        // Restarted: the process runs again, and the crash doesn't repeat.
+        let again = w.run(async { stamp(&w) })?;
+        ensure(again == Some(Ok(7)), || format!("after the restart: {again:?}"))
+    });
+    assert_eq!(v.status, Status::Holds, "{v}");
+}
+
+#[test]
+fn a_panic_that_is_not_the_marker_propagates() {
+    let v = one(&[], |c| {
+        let w = c.world();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = w.run(async {
+                let _ = stamp(&w);
+                std::panic::resume_unwind(Box::new("real bug"));
+                #[allow(unreachable_code)]
+                ()
+            });
+        }));
+        let p = r.expect_err("the panic was swallowed");
+        ensure(p.downcast_ref::<&str>() == Some(&"real bug"), || "the payload changed".into())
+    });
+    assert_eq!(v.status, Status::Holds, "{v}");
+}
+
+#[test]
+fn a_subject_that_catches_the_unwind_fails_the_case() {
+    let v = one(&[2], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        let r = w.run(async {
+            // The subject's own `catch_unwind` swallows assay's marker, and goes on.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stamp(&w)));
+            5
+        })?;
+        let _ = r;
+        Ok(())
+    });
+    assert_eq!(v.status, Status::Violated, "{v}");
+    let m = v.counterexample.unwrap().message;
+    assert!(m.contains("subject caught assay's timeout unwind"), "{m}");
+}
+
+#[test]
+fn the_same_choices_replay_the_same_synchronous_outcome() {
+    let run = || {
+        let out = std::cell::RefCell::new(Vec::new());
+        let v = one(&[1], |c| {
+            let w = c.world();
+            w.faults("Clock");
+            let r = w.run(async { stamp(&w) })?;
+            out.borrow_mut().push(format!("{r:?} {:?}", w.calls::<StampCall>("Clock.stamp")));
+            Ok(())
+        });
+        assert_eq!(v.status, Status::Holds, "{v}");
+        out.into_inner()
+    };
+    let (a, b) = (run(), run());
+    assert!(!a.is_empty());
+    assert_eq!(a, b);
+}
+
+#[test]
+fn a_lock_held_by_a_cut_short_call_is_poisoned_until_the_case_ends() {
+    let v = one(&[2], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        let w2 = w.clone();
+        let lock = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let held = lock.clone();
+        let r = w.run(async move {
+            let _held = held.lock().unwrap();
+            stamp(&w2)
+        })?;
+        ensure(r.is_none(), || format!("{r:?}"))?;
+        // What a restart does with a component that was mid-call: its lock stays poisoned for
+        // this case (a new case builds its components afresh).
+        let poisoned = lock.lock().is_err();
+        ensure(poisoned, || "the lock wasn't poisoned".into())
+    });
+    assert_eq!(v.status, Status::Holds, "{v}");
+}

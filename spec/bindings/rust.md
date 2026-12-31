@@ -183,7 +183,7 @@ Every name is the spec's own, found at the root of the crate under test (`use <c
 | `enum E { A, B(T), C { f: T } }` | `pub enum E { A, B(T), C { f: T } }`, deriving `Clone` and `Debug` |
 | `interface I { fn op(a: A) -> Result<R, E> }` | `pub trait I { fn op(&self, a: &A) -> Result<R, E>; }` |
 | `component C { provides I  param p: T }` | `pub struct C { pub p: T }` (no parameters: `pub struct C {}`), deriving `Debug`, with `impl I for C` |
-| `external X { async fn op(…) }` | `pub trait X { async fn op(&self, …); }`: the tests pass a recording fake |
+| `external X { async fn op(…) }` or `{ fn op(…) }` | `pub trait X { async fn op(&self, …); }`, or `pub trait X { fn op(&self, …) -> …; }`: the tests pass a recording fake |
 | a component that `uses X` (an external) | a type parameter and a field named after it: `pub struct Shop<TPayments> { pub payments: TPayments, … }`, with `impl<TPayments: Payments> Checkout for Shop<TPayments>` |
 | a component whose `effects` write a store `db` | a field `pub db: assay_runtime::Db` |
 | a component that writes a store and provides nothing | runs in the background: `pub async fn step(&self) -> bool` does one unit of work and returns `false` when there was none |
@@ -205,8 +205,7 @@ Every name is the spec's own, found at the root of the crate under test (`use <c
 - **Units** are erased: `f64 @unit(CCY)` is `f64`.
 - **Async:** an `async fn` is an `async fn` in the trait (static dispatch; the stubs allow
   `async_fn_in_trait`).
-- **Not mapped yet:** `timestamp`, `duration`, and externals whose operations aren't
-  async.
+- **Not mapped yet:** `timestamp` and `duration`.
   `decimal` and `date` use the runtime's own types for now, so a spec with them needs
   `assay-runtime` as a dependency, not only a dev-dependency. Options to map them to
   `rust_decimal` or `chrono` belong in the `bind` block.
@@ -238,7 +237,7 @@ test runs on `assay-runtime` (a dev-dependency), in gate mode by default.
 - **Stateful checks** (below) run in an `assay_runtime::World`.
 - **Concurrency and delivery checks** (below) run on a controlled scheduler where there is one.
 - **What can't run yet:** budgets, data binders (`x in C`), a stateful law over an
-  interface several components provide, delivery through an external (`to:`), and
+  interface several components provide, and
   `@cancel_safe` on an operation other than a delivery's receive are emitted as `#[ignore = "unchecked: …"]` tests that
   give the reason, so they show as unchecked instead of disappearing.
 
@@ -255,9 +254,24 @@ operation, and every invariant run in a **world** (reference §8.6), built fresh
 - **Externals** are recording fakes, emitted with the tests. Each call is recorded with its
   arguments and `ok`. The response is the `given` one, or a generated `Ok`; under
   `faults(X)` one call in four instead returns a generated declared `Err`, or times out: it
-  takes effect, and its caller never hears back.
+  takes effect, and its caller never hears back. An operation that isn't `async` is faked
+  the same way, by a synchronous call (`World::call_sync`) with the same choices and records.
+  It has no await point to stop at, so a timeout, a crash after the call, or a case that runs
+  out of choices cuts the action short by unwinding with a private panic payload (no panic
+  hook, no output); `World::run` and `concurrently` catch it and carry on as they do for an
+  `async` call that never returns (the action's result is `None`; a crash restarts). Any other
+  panic is re-raised unchanged, so a real panic in the code under test still fails the case.
+  **The subject must not catch it**: a `catch_unwind`, or a thread pool or `spawn_blocking`
+  that turns a panic into an error, around a call to an external swallows the marker, and a
+  case whose action then returns normally fails with "the subject caught assay's timeout
+  unwind". A lock the cut-short call held is poisoned for the rest of that case (the
+  component is the same one after a restart); each case builds its components afresh, so
+  nothing leaks into the next.
 - **The scheduler** runs `concurrently(…)`'s actions one step at a time, choosing at every
-  await point (a read, a commit, a call to an external) which goes next.
+  await point (a read, a commit, a call to an `async` external) which goes next. A
+  synchronous call to an external is a crash point and a fault point, never a switch point:
+  nothing else runs during it, so a `concurrently` that holds over synchronous externals has
+  not explored races between them. That needs a runtime that controls threads (decision D13).
 - **Crash points:** under `crash`, one case in four stops after one effectful operation (a
   commit or a call), drops everything not committed, restarts, and runs the background
   components until they're idle.
