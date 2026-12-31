@@ -484,3 +484,32 @@ fn planned_code_makes_its_checks_wait() {
     let none = emit(&m, &opts("pricing"));
     assert!(none.planned.is_empty());
 }
+
+/// A `then` check that calls a synchronous component operation runs it outside `World::run`: the
+/// emitted test still reaches the crate's own mapping of a cut-short call (inconclusive, not a panic).
+#[test]
+fn a_then_check_calling_a_synchronous_operation_is_emitted_outside_run() {
+    let m = source(
+        "ledger.assay",
+        "package examples::ledger\n\
+         enum BankError { Declined }\n\
+         external Bank { fn debit(amount: i64, key: string) -> Result<id, BankError> }\n\
+         interface Billing {\n\
+         \x20   async fn bill(amount: i64, key: string) -> Result<id, BankError>\n\
+         \x20   fn billed(key: string) -> i64\n\
+         }\n\
+         component Biller { provides Billing\n    uses Bank }\n\
+         laws for b: Biller, amount: i64 @range(1..=50), key: string under faults(Bank) {\n\
+         \x20   counted: b.bill(amount, key) then b.billed(key) <= 1\n\
+         }\n"
+        .into(),
+    );
+    let e = emit(&m, &opts("ledger"));
+    assert!(e.unchecked.is_empty(), "{:?}", e.unchecked);
+    assert!(e.tests.iter().any(|t| t == "counted"), "{:?}", e.unchecked);
+    // The check's call comes after the action's `w.run(..)` has ended, so the runtime's own
+    // mapping of a cut-short call (tested in assay-runtime's `world.rs`) is what handles it.
+    let run_end = e.code.find("})?;\n        if let Some(__r) = __acted").expect("the run's end");
+    let call = e.code.find("b.billed(&key)").expect("the check's call");
+    assert!(call > run_end, "{}", e.code);
+}

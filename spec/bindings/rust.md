@@ -321,14 +321,23 @@ operation, and every invariant run in a **world** (reference §8.6), built fresh
   drops the future or starts a fresh process; neither unwinds):
   - A lock the cut-short call held is poisoned, and the component is the same one after a
     restart (components aren't rebuilt on restart yet; follow-up ASSAY-RESTART-REBUILD). A later
-    panic that is a `PoisonError`, in a case where assay cut a call short, therefore makes the
-    case **inconclusive** with that reason, never a violation. A `Drop` that branches on
+    panic that is a `PoisonError`, in a case where assay cut a call short and where no other real
+    panic happened on that thread, therefore makes the case **inconclusive** with that reason,
+    never a violation; the reason is shown on every verdict that has such cases, not only a
+    vacuous one. A `Drop` that branches on
     `std::thread::panicking()` takes its panic branch where a real cancellation wouldn't.
   - A `Drop` that panics, or an `extern "C"` frame, between the action and the call aborts the
     process during the unwind. The panic hook prints a line saying why, but the case can't be
     reported.
+  - A `Drop` that calls a synchronous external while the unwind is in flight has its call
+    recorded and gets its response; it is never cut short again. If the case has run out of
+    choices there, the process aborts (a line says why). A destructor's call after a crash is
+    also recorded, though a real crash runs no destructors (ASSAY-RESTART-REBUILD).
   - A synchronous call made outside `World::run` (a `then` check, a `where` condition) that is
-    cut short leaves the case inconclusive.
+    cut short leaves the case inconclusive, with that reason. It also draws choices, can be the
+    crash point and is recorded, so a `then` that counts that operation's calls counts the
+    check's own. If the subject swallows the marker there, or panics before its poll returns,
+    the case fails as "caught", not as a value the check judged.
 
 - **The scheduler** runs `concurrently(…)`'s actions one step at a time, choosing at every
   await point (a read, a commit, a call to an `async` external) which goes next. A

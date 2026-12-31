@@ -389,6 +389,9 @@ impl fmt::Display for Verdict {
 
 thread_local! {
     static QUIET: Cell<bool> = const { Cell::new(false) };
+    /// Panics this thread's hook has seen (assay's own cut-short skips the hook). A global count
+    /// would let other tests' panics, running in parallel, change this case's verdict.
+    static REAL_PANICS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Panics inside a case are failures, reported once in the verdict: keep the default hook
@@ -398,12 +401,13 @@ fn quiet_panics() {
     HOOK.call_once(|| {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
+            REAL_PANICS.with(|c| c.set(c.get() + 1));
             if crate::world::cutting() {
                 // A panic while assay's cut-short unwind is in flight is a second one (a
                 // destructor, say), and it aborts the process: say why, since nothing else will.
                 eprintln!(
-                    "assay: a destructor panicked while assay cut a synchronous call short, so the process \
-will abort and the case can't be reported (see §8.6 of the Rust binding)"
+                    "assay: a panic during assay's cut-short unwind of a synchronous call (in a destructor, \
+say): the process will abort and the case can't be reported (see §8.6 of the Rust binding)"
                 );
                 prev(info);
             } else if !QUIET.with(|q| q.get()) {
@@ -450,12 +454,18 @@ fn run_case<B: FnMut(&mut Case) -> Result<(), Stop>>(
     collect_notes: bool,
 ) -> Ran {
     let mut case = Case::new(src, cfg, collect_notes);
+    let panics_before = REAL_PANICS.with(|c| c.get());
     let prev_quiet = QUIET.with(|q| q.replace(true));
     let r = catch_unwind(AssertUnwindSafe(|| body(&mut case)));
     QUIET.with(|q| q.set(prev_quiet));
     crate::world::clear_cutting();
     let pending = if r.is_err() { case.worlds.iter().find_map(|w| w.take_pending_error()) } else { None };
     let cut = case.worlds.iter().any(|w| w.was_cut_short());
+    // The marker is still outstanding: the subject swallowed it (outside `run`, or on a panic
+    // before its poll returned).
+    let swallowed = case.worlds.iter().any(|w| w.unwinding());
+    // Real panics the hook saw in this case, not counting assay's own cut-short.
+    let real_panics = REAL_PANICS.with(|c| c.get()) - panics_before;
     // The steps a stateful case took, for its report; and the world's references to the
     // components (which refer back to it) are dropped.
     for w in case.worlds.drain(..) {
@@ -466,17 +476,27 @@ fn run_case<B: FnMut(&mut Case) -> Result<(), Stop>>(
     }
     let mut why = None;
     let result = match r {
+        Ok(Ok(())) if swallowed => Err(crate::world::World::caught_marker()),
         Ok(r) => r,
         // A synchronous fake called outside `World::run` (a `then` check, a `where`
         // condition) was cut short: the check has no result, or the world stopped on
         // something that is the real cause.
         Err(p) if p.is::<crate::world::CutShort>() => match pending {
             Some(e) => Err(e),
-            None => Err(Stop::Inconclusive),
+            None => {
+                why = Some(
+                    "a synchronous call outside an action (a `then` check, a `where` condition or a constructor) \
+was cut short by a timeout or a crash, so the check has no result"
+                        .to_string(),
+                );
+                Err(Stop::Inconclusive)
+            }
         },
+        Err(_) if swallowed => Err(crate::world::World::caught_marker()),
         // Only a panic can poison a lock here, and a real one fails the case on its own.
         // After a cut-short, a poisoned lock is that unwind's doing, not the subject's.
-        Err(p) if cut && panic_text(&p).is_some_and(|m| m.contains("PoisonError")) => {
+        // That holds only if no other real panic happened in the case (one that did may have poisoned it): the hook saw the PoisonError panic itself, once.
+        Err(p) if cut && real_panics <= 1 && panic_text(&p).is_some_and(|m| m.contains("PoisonError")) => {
             why = Some(
                 "a lock was poisoned by assay's cut-short of a synchronous call (a timeout or crash unwinds the \
 action, which a real cancellation or restart doesn't); the component isn't rebuilt on restart yet"
@@ -744,9 +764,6 @@ where
             "{skipped} of {} cases didn't run the body ({} rejected by `where`, {} outside the contract, {} too large, {} inconclusive)",
             v.cases, v.rejected, v.outside, v.overruns, v.inconclusive
         ));
-        if let (Some(w), Some(r)) = (&why, &mut v.reason) {
-            r.push_str(&format!("; {w}"));
-        }
     } else if no_spread > 0 && spread == 0 {
         v.status = Status::Vacuous;
         v.reason = Some(format!(
@@ -758,6 +775,13 @@ where
             "all {} actions whose result isn't used returned Err, so the law never saw one succeed",
             v.actions_err
         ));
+    }
+    // Whatever the verdict, say why cases were inconclusive.
+    if let Some(w) = &why {
+        v.reason = Some(match v.reason.take() {
+            Some(r) => format!("{r}; {w}"),
+            None => format!("{} of {} cases were inconclusive: {w}", v.inconclusive, v.cases),
+        });
     }
     v
 }

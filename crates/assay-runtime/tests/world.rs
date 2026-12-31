@@ -713,5 +713,167 @@ fn a_panicking_destructor_during_the_unwind_is_explained() {
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "expected an abort: {err}");
-    assert!(err.contains("a destructor panicked while assay cut a synchronous call short"), "{err}");
+    assert!(err.contains("a panic during assay's cut-short unwind"), "{err}");
+}
+
+// ---------------------------------------------------------------- second fix round (N1-N6)
+
+/// Runs a test again in a subprocess (it may abort), with `env` set, and gives its stderr and success.
+fn rerun(test: &str, env: &str) -> (bool, String) {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .env(env, "1")
+        .output()
+        .unwrap();
+    (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// An RAII guard whose destructor calls a synchronous external.
+struct Lease<'a>(&'a World);
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        let _ = stamp(self.0);
+    }
+}
+
+#[test]
+fn a_destructor_that_calls_a_sync_external_during_the_unwind_is_recorded_not_an_abort() {
+    const ENV: &str = "ASSAY_TEST_LEASE_DROP";
+    if std::env::var_os(ENV).is_some() {
+        // The action's call times out (2); the guard's call, made during the unwind, draws 0.
+        let v = one(&[2, 0], |c| {
+            let w = c.world();
+            w.faults("Clock");
+            let r = w.run(async {
+                let _lease = Lease(&w);
+                stamp(&w)
+            })?;
+            ensure(r.is_none(), || format!("{r:?}"))?;
+            let n = w.calls::<StampCall>("Clock.stamp").len();
+            ensure(n == 2, || format!("expected both calls recorded, got {n}"))
+        });
+        assert_eq!(v.status, Status::Holds, "{v}");
+        return;
+    }
+    let (ok, err) = rerun("a_destructor_that_calls_a_sync_external_during_the_unwind_is_recorded_not_an_abort", ENV);
+    assert!(ok, "the child aborted or failed: {err}");
+}
+
+#[test]
+fn a_swallowed_marker_followed_by_a_poisoned_lock_is_caught_not_inconclusive() {
+    let v = one(&[2], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        let lock = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let l = lock.clone();
+        let _ = w.run(async {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _g = l.lock().unwrap();
+                stamp(&w)
+            }));
+            if r.is_err() {
+                *l.lock().unwrap() += 1; // PoisonError: the unwind poisoned it
+            }
+        })?;
+        Ok(())
+    });
+    assert_eq!(v.status, Status::Violated, "{v}");
+    let m = v.counterexample.unwrap().message;
+    assert!(m.contains("subject caught assay's timeout unwind"), "{m}");
+}
+
+#[test]
+fn a_swallowed_marker_outside_run_is_caught() {
+    let v = one(&[2], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stamp(&w)));
+        Ok(())
+    });
+    assert_eq!(v.status, Status::Violated, "{v}");
+    let m = v.counterexample.unwrap().message;
+    assert!(m.contains("subject caught assay's timeout unwind"), "{m}");
+}
+
+#[test]
+fn a_destructor_cut_short_after_a_crash_still_restarts_the_world() {
+    // The crash point, then the action's call, then the guard's call during the drop after the crash.
+    let v = one(&[1, 0, 0, 0], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        w.crash()?;
+        let r = w.run(async {
+            let _lease = Lease(&w);
+            stamp(&w)
+        })?;
+        ensure(r.is_none(), || format!("{r:?}"))?;
+        let again = w.run(async {
+            assay_runtime::world::yield_now().await;
+            3
+        })?;
+        ensure(again == Some(3), || format!("the world wasn't restarted: {again:?}"))
+    });
+    assert_eq!(v.status, Status::Holds, "{v}");
+}
+
+#[test]
+fn a_synchronous_call_outside_run_that_is_cut_short_says_why() {
+    let v = one(&[2], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        let _ = stamp(&w);
+        Ok(())
+    });
+    let r = v.reason.clone().unwrap_or_default();
+    assert!(r.contains("outside an action"), "{v} / {r}");
+}
+
+#[test]
+fn a_real_poisoning_is_failed_even_when_an_unrelated_call_was_cut_short_earlier() {
+    let v = one(&[2], |c| {
+        let w = c.world();
+        w.faults("Clock");
+        let r = w.run(async { stamp(&w) })?; // an unrelated cut
+        ensure(r.is_none(), || format!("{r:?}"))?;
+        let lock = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let l = lock.clone();
+        w.run(async move {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _g = l.lock().unwrap();
+                panic!("a real bug");
+            }));
+            *l.lock().unwrap() += 1;
+        })?;
+        Ok(())
+    });
+    assert_eq!(v.status, Status::Violated, "{v}");
+}
+
+#[test]
+fn the_inconclusive_reason_is_shown_on_a_holds_verdict_too() {
+    let mut cfg = Config::gate("t", "sync", "rust");
+    cfg.cases = 60;
+    let v = check("sync", &cfg, |c| {
+        let w = c.world();
+        w.faults("Clock");
+        let lock = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let l = lock.clone();
+        let w2 = w.clone();
+        let r = w.run(async move {
+            let _g = l.lock().unwrap();
+            stamp(&w2)
+        })?;
+        if r.is_none() {
+            let again = lock.clone();
+            w.run(async move {
+                *again.lock().unwrap() += 1;
+            })?;
+        }
+        Ok(())
+    });
+    assert!(v.inconclusive > 0, "{v}");
+    assert_ne!(v.status, Status::Violated, "{v}");
+    let r = v.reason.clone().unwrap_or_default();
+    assert!(r.contains("poisoned by assay's cut-short"), "{v}");
 }

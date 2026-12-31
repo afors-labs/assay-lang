@@ -490,6 +490,18 @@ impl World {
         Q: fmt::Debug + 'static,
         T: 'static,
     {
+        if std::thread::panicking() {
+            // A destructor's call during an unwind (assay's cut-short, or a real panic). It is
+            // never a caught marker, and there is nothing left to cut: record it and return.
+            let Some((value, _)) = self.decide(op, record, ok, err) else {
+                eprintln!(
+                    "assay: a destructor called a synchronous external while an unwind was in flight, and the \
+case ran out of choices there; the process will abort (see §8.6 of the Rust binding)"
+                );
+                std::process::abort();
+            };
+            return value;
+        }
         self.refuse_if_caught();
         let Some((value, timed_out)) = self.decide(op, record, ok, err) else { self.cut_short() };
         if self.halted() {
@@ -511,6 +523,16 @@ impl World {
             self.halt(fail(CAUGHT.to_string()));
             self.cut_short();
         }
+    }
+
+    /// Whether the cut-short marker is outstanding: raised, and not yet caught by the world.
+    pub(crate) fn unwinding(&self) -> bool {
+        self.0.unwinding.get()
+    }
+
+    /// Records that the subject swallowed the marker (see [`CAUGHT`]).
+    pub(crate) fn caught_marker() -> Stop {
+        fail(CAUGHT.to_string())
     }
 
     /// Whether a synchronous call has cut an action short in this case.
@@ -555,6 +577,27 @@ impl World {
                 CUTTING.with(|c| c.set(false));
                 Polled::Cut
             }
+            Err(p) => {
+                // A real panic: the process won't abort for it. The marker, if outstanding, stays
+                // set so that `run_case` can tell a swallowed marker from an ordinary panic.
+                CUTTING.with(|c| c.set(false));
+                resume_unwind(p)
+            }
+        }
+    }
+
+    /// Drops an action. A destructor's synchronous call can be cut short (a crash has been
+    /// passed): the action is gone either way, so that unwind ends here.
+    fn drop_action<T>(&self, action: Pin<Box<T>>)
+    where
+        T: ?Sized,
+    {
+        match catch_unwind(AssertUnwindSafe(move || drop(action))) {
+            Ok(()) => {}
+            Err(p) if p.is::<CutShort>() => {
+                self.0.unwinding.set(false);
+                CUTTING.with(|c| c.set(false));
+            }
             Err(p) => resume_unwind(p),
         }
     }
@@ -570,22 +613,26 @@ impl World {
         for _ in 0..MAX_POLLS {
             let p = self.poll_guarded(|| action.as_mut().poll(&mut cx));
             if let Some(e) = self.0.error.borrow_mut().take() {
+                self.drop_action(action);
                 return Err(e);
             }
             if let Polled::Ready(v) = p {
+                self.drop_action(action);
                 return Ok(Some(v));
             }
             let cut = matches!(p, Polled::Cut);
             if self.0.crashed.get() {
-                drop(action);
+                self.drop_action(action);
                 self.restart()?;
                 return Ok(None);
             }
             if self.0.hung.replace(false) {
+                self.drop_action(action);
                 return Ok(None);
             }
             if cut {
                 // Only a stopped case unwinds without one of the above.
+                self.drop_action(action);
                 return Err(fail("an action was cut short with nothing to cut it".to_string()));
             }
         }
